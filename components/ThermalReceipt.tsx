@@ -5,7 +5,14 @@ import { placeOfSupply } from "@/lib/gst";
 import type { Sale, StoreSettings } from "@/lib/types";
 import { modeLabel } from "@/lib/types";
 import { letterhead } from "@/lib/letterhead";
-import { PrintLogo, THERMAL_LOGO, THERMAL_LOGO_SRC, cx } from "./ui";
+import { THERMAL_LOGO_KN_DATA_URL } from "@/lib/thermalLogoKn";
+import { PrintLogo, THERMAL_LOGO, cx } from "./ui";
+
+/** The store's own address on its bills: Chamarajanagar (the head office address is not printed on store receipts) */
+const STORE_TOWN = /chamarajana?ga/i;
+
+/** The pre-filled footer from Store Settings; replaced by the receipt's own thank-you lines */
+const DEFAULT_FOOTER = "Thank you for your business!";
 
 export interface ReceiptLine {
   name: string;
@@ -136,7 +143,11 @@ export function ThermalReceipt({ data, settings, width = 80 }: { data: ReceiptDa
     settings?.pesticideLicenseNo && `PL ${settings.pesticideLicenseNo}`,
     settings?.seedLicenseNo && `SL ${settings.seedLicenseNo}`,
   ].filter(Boolean);
-  const addresses = letterhead(settings);
+  // One address only: the Chamarajanagar branch that billed, else the Chamarajanagar store (One Root Mall)
+  const local = letterhead(settings).filter((a) => STORE_TOWN.test(a.address));
+  const storeAddress = local.find((a) => d.branchId && a.branchId === d.branchId) ?? local.find((a) => a.label === "One Root Mall") ?? local[0];
+  const phone = storeAddress?.phone || settings?.phone;
+  const footer = settings?.invoiceFooter?.trim();
 
   return (
     <div
@@ -154,20 +165,14 @@ export function ThermalReceipt({ data, settings, width = 80 }: { data: ReceiptDa
       }}
     >
       <div className="text-center">
-        <PrintLogo src={THERMAL_LOGO_SRC} className="mb-1" imageClassName={cx(narrow ? "h-auto w-[34mm]" : "h-auto w-[46mm]", THERMAL_LOGO)} />
+        <PrintLogo src={THERMAL_LOGO_KN_DATA_URL} className="mb-1" imageClassName={cx(narrow ? "h-auto w-[34mm]" : "h-auto w-[46mm]", THERMAL_LOGO)} />
         <p className={cx("font-bold uppercase", narrow ? "text-[11px]" : "text-[13px]")}>{settings?.storeName ?? "OneRoot Agri Inputs"}</p>
-        {addresses.length
-          ? addresses.map((a) => (
-              <p key={a.branchId ?? a.label} className="mt-0.5 text-[9px] leading-tight">
-                <b>
-                  {a.label}
-                  {d.branchId && a.branchId === d.branchId ? " (billed here)" : ""}:
-                </b>{" "}
-                {a.address}
-              </p>
-            ))
-          : settings?.address && <p>{[settings.address, settings.city].filter(Boolean).join(", ")}</p>}
-        {settings?.phone && <p>Ph: {settings.phone}</p>}
+        {storeAddress ? (
+          <p className="mt-0.5 text-[9.5px] leading-tight">{storeAddress.address}</p>
+        ) : (
+          settings?.address && <p className="mt-0.5 text-[9.5px] leading-tight">{[settings.address, settings.city].filter(Boolean).join(", ")}</p>
+        )}
+        {phone && <p>Ph: {phone}</p>}
         {settings?.gstin && <p className="font-bold">GSTIN: {settings.gstin}</p>}
         {licences.length > 0 && <p className="text-[9px]">{licences.join(" · ")}</p>}
         <p className="mt-1 text-[12px] font-bold">{d.cancelled ? "CANCELLED" : d.provisional ? "PROVISIONAL BILL" : "TAX INVOICE"}</p>
@@ -272,12 +277,21 @@ export function ThermalReceipt({ data, settings, width = 80 }: { data: ReceiptDa
       )}
 
       {d.notes && <p className="mt-1 text-[9.5px]">Note: {d.notes}</p>}
+      <Rule solid />
+      <div className="mt-1 text-center">
+        <p className={cx("font-bold", narrow ? "text-[10.5px]" : "text-[12px]")}>Thank You for Shopping With Us!</p>
+        <p className="text-[10px] font-semibold">Please Visit Again</p>
+        {/* A footer typed in Store Settings prints too; the old pre-filled "Thank you for your business!" does not */}
+        {footer && footer !== DEFAULT_FOOTER && <p className="mt-1 whitespace-pre-line text-[9.5px]">{footer}</p>}
+      </div>
       <Rule />
-      <p className="whitespace-pre-line text-center text-[9.5px]">{settings?.invoiceFooter ?? "Thank you for your business!"}</p>
-      <p className="mt-1 text-center text-[9px]">Goods once sold will be taken back only as per store policy. Subject to Bangalore jurisdiction.</p>
-      {d.provisional && <p className="mt-1 text-center text-[9px]">Made offline — the final invoice number will be issued when the device reconnects.</p>}
-      <p className="mt-1 text-center text-[9px]">* This is a system-generated invoice and does not require a signature.</p>
-      <p className="mt-1 text-center text-[9px]">OneRoot ERP</p>
+      <div className="text-center text-[8.5px] leading-snug">
+        <p>Please read the product label carefully before use.</p>
+        <p>Goods once sold will be taken back or exchanged only as per store policy.</p>
+        <p>Subject to Bangalore jurisdiction.</p>
+        {d.provisional && <p className="mt-1">Made offline. The final invoice number is issued when the device reconnects.</p>}
+        <p className="mt-1 italic">This is a computer-generated invoice and does not require a signature.</p>
+      </div>
     </div>
   );
 }
