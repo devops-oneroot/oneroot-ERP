@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { getBranch, setBranchId } from "./api";
-import { useAuth } from "./auth";
+import { isPosOnly, useAuth } from "./auth";
 import { cachedGet, clearApiCache } from "./hooks";
 
 export interface BranchLite {
@@ -48,7 +48,10 @@ export function BranchProvider({ children, fallback }: { children: ReactNode; fa
     if (!user) return;
     let cancelled = false;
     // cachedGet keeps a copy on the device, so the branch is known even when offline
-    cachedGet<{ locked: boolean; restricted?: boolean; homeBranchId: string | null; branches: BranchLite[] }>("/branches/mine")
+    (isPosOnly(user)
+      ? // A counter cashier bills for their counter's branch only (the server enforces the same)
+        cachedGet<{ branch: BranchLite | null }>("/pos/counter").then((c) => ({ locked: true, restricted: true, homeBranchId: c.branch?.id ?? null, branches: c.branch ? [c.branch] : [] }))
+      : cachedGet<{ locked: boolean; restricted?: boolean; homeBranchId: string | null; branches: BranchLite[] }>("/branches/mine"))
       .then((r) => {
         if (cancelled) return;
         const stored = getBranch();

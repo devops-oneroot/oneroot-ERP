@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { date, inr, n, qty } from "@/lib/format";
+import { date, inr, n, qty, today } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 import type { Product } from "@/lib/types";
 import { ApprovalGate, approvalNeeded, type ApprovalNeed } from "./ApprovalGate";
@@ -89,6 +89,12 @@ function AdjustForm({
   const batches = detail?.batches ?? [];
   const tracksBatch = detail?.trackBatch ?? true;
   const selectedBatch = batches.find((b) => b.id === batchSel) ?? null;
+  // Stock is only added to lots that can still be sold (New Sale skips expired lots)
+  const expired = (d?: string | null) => !!d && d.slice(0, 10) < today();
+  const batchChoices = isIn ? batches.filter((b) => !expired(b.expiryDate)) : batches;
+  const serialList = [...new Set(serials.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))];
+  // Serial products are sold by serial number: adding stock needs one per unit (removing: optional)
+  const serialsNeeded = isIn && !!detail?.trackSerial;
   const name = fixed?.name ?? picked?.name ?? "";
   const unit = detail?.unit ?? fixed?.unit ?? picked?.unit ?? "";
   const available = selectedBatch ? n(selectedBatch.quantity) : n(detail?.stock);
@@ -127,8 +133,13 @@ function AdjustForm({
     } else if (batchSel) {
       body.batchId = batchSel;
     }
-    const serialNos = serials.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
-    if (detail?.trackSerial && serialNos.length) {
+    if (isIn && batchSel === NEW_BATCH && expired(expiry)) return toast.error("The expiry date is already past — stock with that expiry can't be sold");
+    const serialNos = serialList;
+    if (serialsNeeded) {
+      if (!Number.isInteger(q)) return toast.error("Serial-numbered products are added in whole units");
+      if (serialNos.length !== q) return toast.error(`Enter ${qty(q)} serial number${q === 1 ? "" : "s"}, one per unit (${serialNos.length} given)`);
+      body.serialNos = serialNos;
+    } else if (detail?.trackSerial && serialNos.length) {
       if (serialNos.length !== q) return toast.error(`Give ${qty(q)} serial numbers (${serialNos.length} given), or none`);
       body.serialNos = serialNos;
     }
@@ -232,7 +243,7 @@ function AdjustForm({
                   ) : (
                     <option value={AUTO}>Auto (Earliest Expiry)</option>
                   )}
-                  {batches.map((b) => (
+                  {batchChoices.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.batchNo} · {qty(b.quantity)} {unit}
                       {b.expiryDate ? ` · exp ${date(b.expiryDate)}` : ""}
@@ -247,8 +258,9 @@ function AdjustForm({
                 <Field label="Batch No." hint="Leave blank for the default batch">
                   <Input value={batchNo} onChange={(e) => setBatchNo(e.target.value)} />
                 </Field>
-                <Field label="Expiry Date">
-                  <DateInput value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+                <Field label="Expiry Date" hint={expired(expiry) ? undefined : "As printed on the pack; blank if it doesn't expire"}>
+                  <DateInput value={expiry} onChange={(e) => setExpiry(e.target.value)} min={today()} />
+                  {expired(expiry) && <span className="mt-1 block text-xs text-red-600">Already past — this stock couldn&apos;t be sold</span>}
                 </Field>
               </div>
             )}
@@ -291,8 +303,17 @@ function AdjustForm({
           </Field>
         )}
         {detail?.trackSerial && (
-          <Field label={isIn ? "Serial Numbers of the Units Added" : "Serial Numbers of the Units Removed"} hint="One per line; optional">
+          <Field
+            label={isIn ? "Serial Numbers of the Units Added" : "Serial Numbers of the Units Removed"}
+            required={serialsNeeded}
+            hint={serialsNeeded ? "One per unit, one per line — these are what New Sale lists" : "One per line; optional"}
+          >
             <Textarea rows={3} value={serials} onChange={(e) => setSerials(e.target.value)} className="font-mono" />
+            {serialsNeeded && q > 0 && (
+              <span className={cx("mt-1 block text-xs", serialList.length === q ? "text-brand-700" : "text-red-600")}>
+                {serialList.length} of {qty(q)} entered
+              </span>
+            )}
           </Field>
         )}
         <Field label="Reason" required>

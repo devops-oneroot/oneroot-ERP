@@ -67,7 +67,10 @@ export interface DeviceCapture {
 const isSupplier = (u: MeResponse | null | undefined): u is SupplierSession => !!u && "kind" in u && u.kind === "vendor";
 
 /** Where each kind of session starts */
-export const homeFor = (supplier: SupplierSession | null) => (supplier ? "/supplier" : "/dashboard");
+/** Counter-only cashiers (pos.only): New Sale and nothing else of the ERP menu. Administrators never are. */
+export const isPosOnly = (user: SessionUser | null | undefined) => !!user && user.role !== "ADMIN" && user.permissions.includes("pos.only");
+
+export const homeFor = (supplier: SupplierSession | null, user?: SessionUser | null) => (supplier ? "/supplier" : isPosOnly(user) ? "/sales/new" : "/dashboard");
 
 interface AuthState {
   /** Staff user; always null for a supplier session, so no ERP page treats a supplier as staff */

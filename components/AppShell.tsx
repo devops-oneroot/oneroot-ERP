@@ -35,12 +35,13 @@ import {
   Wallet,
   X,
   ReceiptText,
+  MonitorSmartphone,
   // Megaphone, // Campaigns menu disabled
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { useAuth } from "@/lib/auth";
+import { isPosOnly, useAuth } from "@/lib/auth";
 import { BranchProvider, useBranch } from "@/lib/branch";
 import type { Permission } from "@/lib/permissions";
 import { CountsProvider, useCounts } from "./Notifications";
@@ -74,6 +75,11 @@ const SIDEBAR_SCROLLBAR = {
   "--scrollbar-track": "transparent",
 } as CSSProperties;
 
+
+/** Where counter-only cashiers bill (the ERP's own POS): their one menu item and their home page */
+export const COUNTER_HOME = "/sales/new";
+/** The only page counter-only cashiers get (their shift opens and closes from there and at sign-out) */
+export const COUNTER_PAGES = [COUNTER_HOME];
 
 export const NAV: NavGroup[] = [
   {
@@ -177,6 +183,13 @@ export const NAV: NavGroup[] = [
         href: "/admin/branches",
         label: "Branches",
         icon: <Store />,
+        perms: ["admin.branches"],
+      },
+      {
+        // POS billing counters: the PCs counter-only cashiers may sign in on
+        href: "/admin/counters",
+        label: "POS Counters",
+        icon: <MonitorSmartphone />,
         perms: ["admin.branches"],
       },
       {
@@ -310,7 +323,8 @@ function NavItemLink({
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const search = useSearchParams().toString();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
+  const posOnly = isPosOnly(user);
 
   const active = activeHref(pathname, search);
   const activeSection = getActiveSection(pathname, search);
@@ -336,7 +350,9 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
       style={SIDEBAR_SCROLLBAR}
     >
       {NAV.map((group, groupIndex) => {
-        const items = group.items.filter((i) => !i.perms || can(...i.perms));
+        // Counter-only cashiers see New Sale (the POS counter) and nothing else; everyone else never sees it
+        // Counter-only cashiers see New Sale (POS) and nothing else
+        const items = group.items.filter((i) => (!posOnly || COUNTER_PAGES.includes(i.href)) && (!i.perms || can(...i.perms)));
         if (!items.length) return null;
 
         // Dashboard and Notifications are direct links
@@ -431,18 +447,23 @@ function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onClose?: (
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, supplier, loading } = useAuth();
   const router = useRouter();
+  const posOnly = isPosOnly(user);
 
   const [drawer, setDrawer] = useState(false);
   const [drawerMounted, setDrawerMounted] = useState(false);
   // Only the main panel scrolls, so a new page starts at its top (the browser only resets the window)
   const mainRef = useRef<HTMLElement>(null);
   const pathname = usePathname();
+  /** Pages a counter-only cashier may be on: New Sale, and a bill's own page (printed from New Sale) */
+  const counterPage = COUNTER_PAGES.includes(pathname) || /^\/sales\/(?!returns$|new$)[^/]+$/.test(pathname);
 
   useEffect(() => {
     // A supplier never sees the ERP (the API refuses them anyway): straight to their stock page
     if (!loading && supplier) router.replace("/supplier");
     else if (!loading && !user) router.replace("/login");
-  }, [loading, user, supplier, router]);
+    // Counter-only staff have the POS counter and nothing else (the API refuses them everywhere else too)
+    else if (!loading && posOnly && !counterPage) router.replace(COUNTER_HOME);
+  }, [loading, user, supplier, router, posOnly, counterPage]);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
@@ -477,7 +498,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     setDrawer(false);
   }
 
-  if (loading || !user) return <Spinner page />;
+  if (loading || !user || (posOnly && !counterPage)) return <Spinner page />;
 
   return (
     <BranchProvider fallback={<Spinner page />}>
@@ -488,9 +509,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           invoices and reports flow over several pages.
         */}
         <div className="flex h-dvh gap-2 overflow-hidden bg-frame p-2 print:block print:h-auto print:overflow-visible print:bg-surface print:p-0">
-          <aside className="no-print hidden w-64 shrink-0 overflow-hidden rounded-xl lg:block">
-            <Sidebar />
-          </aside>
+          {/* Counter cashiers have one page, so no sidebar */}
+          {!posOnly && (
+            <aside className="no-print hidden w-64 shrink-0 overflow-hidden rounded-xl lg:block">
+              <Sidebar />
+            </aside>
+          )}
 
           {drawerMounted && (
             <div
@@ -532,7 +556,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex min-w-0 flex-1 flex-col gap-2 print:block">
             <TopBar onMenu={openDrawer} />
             {/* Floating, draggable shortcuts on every page */}
-            <QuickDock />
+            {!posOnly && <QuickDock />}
 
             <main
               ref={mainRef}

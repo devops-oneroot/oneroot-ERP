@@ -2,7 +2,7 @@
 
 import {
   AlertTriangle,
-  Camera,
+  // Camera, (camera button commented out below)
   Check,
   ChevronDown,
   CloudOff,
@@ -11,6 +11,7 @@ import {
   Minus,
   PartyPopper,
   PauseCircle,
+  Wallet,
   Plus,
   Printer,
   ReceiptText,
@@ -35,9 +36,9 @@ import { SerialSelect } from "@/components/SerialPicker";
 import { ThermalReceipt, receiptFromSale, type ReceiptData } from "@/components/ThermalReceipt";
 import { Button, Checkbox, Dropdown, Input, Modal, Select, Spinner, Table, Td, Textarea, Th, cx, errMsg, useConfirm, useToast, type DropdownOption } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { isPosOnly, useAuth } from "@/lib/auth";
 import { useBranch } from "@/lib/branch";
-import { cartOwner, saveBill, savedBillLines, useOpenBillHandler } from "@/lib/cart";
+import { cartOwner, saveBill, savedBillLines, useNewSaleHandler, useOpenBillHandler } from "@/lib/cart";
 import { date, dateTime, daysUntil, inr, inr0, n, qty, round2 } from "@/lib/format";
 import { placeOfSupply } from "@/lib/gst";
 import { useApi } from "@/lib/hooks";
@@ -46,8 +47,9 @@ import { isFestival, offerConditions, offerCoverage, purposeName, purposeRibbon 
 import { combinePct, covers, offerLabel, priceLines, remainingOf, type PricedLine } from "@/lib/pricing";
 import { defaultPrintMode, printReceipt, receiptWidth } from "@/lib/print";
 import { useScanner } from "@/lib/scanner";
-import { MONEY_MODES, modeLabel, type AdvanceBooking, type Batch, type Category, type Customer, type CustomerType, type HeldBill, type Paged, type PaymentMode, type Product, type Quotation, type RoleLimit, type Sale, type Scheme, type Shift, type StoreSettings, type VanTripDetail } from "@/lib/types";
+import { MONEY_MODES, modeLabel, type AdvanceBooking, type Batch, type Category, type CounterFloat, type Customer, type CustomerType, type HeldBill, type Paged, type PaymentMode, type Product, type Quotation, type RoleLimit, type Sale, type Scheme, type Shift, type StoreSettings, type VanTripDetail } from "@/lib/types";
 import { LazyCameraScanner, LazyCustomerForm } from "@/components/lazy";
+import { CounterCashModal } from "@/components/CounterCash";
 
 /** Product list row with the POS extras from `withExpiry=true` */
 type PosProduct = Product & { sellable?: number; nextExpiry?: string | null };
@@ -134,7 +136,9 @@ export default function PosPage() {
   const params = useSearchParams();
   const toast = useToast();
   const confirm = useConfirm();
-  const { can, user } = useAuth();
+  const { can, user, logout } = useAuth();
+  // Counter cashier: the opening cash is asked as soon as they arrive, and the shift closes as they sign out
+  const posOnly = isPosOnly(user);
   const { current } = useBranch();
   const needBranch = useNeedBranch("bill from it");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -174,10 +178,13 @@ export default function PosPage() {
   const holds = useApi<HeldBill[]>(needBranch.blocked || !online ? null : "/sales/holds");
   const [holdsOpen, setHoldsOpen] = useState(false);
   const [holdLabel, setHoldLabel] = useState<string | null>(null);
+  /** Why the last scanned barcode couldn't be added (not found / out of stock) — shown as a popup */
+  const [scanAlert, setScanAlert] = useState<{ title: string; message: string } | null>(null);
   const [holding, setHolding] = useState(false);
   const [openShift, setOpenShift] = useState(false);
   const [openingFloat, setOpeningFloat] = useState("");
   const [openingShift, setOpeningShift] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   // Government fertiliser POS: required on bills with subsidised fertiliser
   const [govtReceipt, setGovtReceipt] = useState("");
   const [aadhaar, setAadhaar] = useState(false);
@@ -371,18 +378,26 @@ export default function PosPage() {
     return added;
   }
 
-  /** Barcode from a USB/Bluetooth scanner or the camera (`quiet`: the camera shows the result, no toast) */
+  /** Barcode from a USB/Bluetooth scanner or the camera (`quiet`: the camera shows the result, no popup) */
   function scanCode(code: string, quiet = false): { ok: boolean; message: string } | undefined {
     const q = code.trim().toLowerCase();
     if (!q) return;
-    const hit = products.find((p) => p.barcode?.toLowerCase() === q || p.sku.toLowerCase() === q);
+    setScanAlert(null);
+    setSearch("");
+    const hit = products.find((p) => p.barcode?.trim().toLowerCase() === q || p.sku.trim().toLowerCase() === q);
     if (!hit) {
-      const message = catalogue.loading && !catalogue.data ? "Products are still loading — scan again in a moment" : `No product with barcode ${code} — add it to the product first`;
-      if (!quiet) toast.error(message);
+      const loading = catalogue.loading && !catalogue.data;
+      const message = loading ? "Products are still loading — scan again in a moment" : `No product has the barcode ${code.trim()}. Add it to the product first.`;
+      if (!quiet) setScanAlert({ title: loading ? "Please Wait" : "Product Not Found", message });
       return { ok: false, message };
     }
-    setSearch("");
-    return addProduct(hit, quiet);
+    // The popup (not a toast) tells the cashier when the scanned item can't be billed
+    const r = addProduct(hit, true);
+    if (!r.ok && !quiet) {
+      const title = sellableOf(hit) <= 0 ? "Out of Stock" : inCart(hit.id) >= sellableOf(hit) ? "No More Stock" : "Can't Add Product";
+      setScanAlert({ title, message: r.message });
+    }
+    return r;
   }
   // Off while a dialog takes its own scans (serial numbers, approvals, holds)
   useScanner(scanCode, !done && !camOpen && !quickAdd && !need && holdLabel === null && !holdsOpen);
@@ -439,11 +454,15 @@ export default function PosPage() {
     e.preventDefault();
     const q = search.trim();
     if (!q) return;
-    // Typed by hand: an exact code or a single match adds the product
-    const exact = products.find((p) => p.barcode === q || p.sku.toLowerCase() === q.toLowerCase());
-    const pick = exact ?? (visible.length === 1 ? visible[0] : null);
-    if (pick) {
-      addProduct(pick);
+    // A code (no spaces) typed or scanned into the box: treat it exactly like a scan
+    const exact = products.find((p) => p.barcode?.trim().toLowerCase() === q.toLowerCase() || p.sku.trim().toLowerCase() === q.toLowerCase());
+    if (exact || (/^\S{4,}$/.test(q) && visible.length === 0)) {
+      scanCode(q);
+      return;
+    }
+    // Typed by hand: a single match adds the product
+    if (visible.length === 1) {
+      addProduct(visible[0]);
       setSearch("");
     }
   }
@@ -556,6 +575,10 @@ export default function PosPage() {
   // The top bar's cart opens the bill
   const openBill = useCallback(() => setCartOpen(true), []);
   useOpenBillHandler(openBill);
+  // The top bar's New Sale button (counter cashiers): a fresh bill, after a check if the cart has items
+  const startRef = useRef<() => void>(() => {});
+  const startNewSale = useCallback(() => startRef.current(), []);
+  useNewSaleHandler(startNewSale);
 
   // The bill is kept for this tab (lib/cart), so it and the top bar's cart count survive leaving this page.
   // Restored when the page opens or the branch changes; saved on every change. A van trip's bill is kept apart.
@@ -655,11 +678,29 @@ export default function PosPage() {
   // Without cash.shifts there is no shift to read or open, so the store's open-shift rule blocks billing outright
   const shiftMissing = !vanTripId && !!store?.requireOpenShift && online && (!canShift || (shiftQ.data === null && !shiftQ.loading));
 
+  // A counter cashier with no open shift must enter the opening cash before anything else
+  const mustOpenShift = posOnly && canShift && online && !needBranch.blocked && !shiftQ.loading && !shiftQ.error && shiftQ.data === null;
+
+  // At a POS counter: the float the last shift left in this drawer (the new cashier counts and confirms it)
+  const counterFloat = useApi<CounterFloat>(openShift || mustOpenShift ? "/shifts/counter-float" : null);
+  const lastFloat = counterFloat.data?.last ?? null;
+  const floatGap = lastFloat && openingFloat !== "" ? round2(n(openingFloat) - lastFloat.floatKept) : 0;
+  const [openingReason, setOpeningReason] = useState("");
+  const [openingPin, setOpeningPin] = useState("");
+
   async function doOpenShift(e: React.FormEvent) {
     e.preventDefault();
+    if (Math.abs(floatGap) >= 0.5 && !openingReason.trim()) return toast.error(`The drawer should have ${inr(lastFloat?.floatKept ?? 0)} — enter why your count differs`);
+    if (lastFloat?.pendingApproval && !openingPin.trim()) return toast.error("The last shift on this counter needs a manager's approval — enter the manager's PIN");
     setOpeningShift(true);
     try {
-      await api.post("/shifts", { openingFloat: n(openingFloat) });
+      await api.post("/shifts", {
+        openingFloat: n(openingFloat),
+        openingReason: Math.abs(floatGap) >= 0.5 ? openingReason.trim() : undefined,
+        managerPin: lastFloat?.pendingApproval ? openingPin.trim() : undefined,
+      });
+      setOpeningReason("");
+      setOpeningPin("");
       toast.success("Shift opened");
       setOpenShift(false);
       void shiftQ.reload();
@@ -914,8 +955,15 @@ export default function PosPage() {
     setInterState(false);
     setGovtReceipt("");
     setAadhaar(false);
-    setTimeout(() => searchRef.current?.focus(), 0);
   }
+
+  // Kept current after each render, so the top bar always starts a new sale against the latest cart
+  useEffect(() => {
+    startRef.current = async () => {
+      if (lines.length && !done && !(await confirm(`Start a new sale? The ${lines.length} item${lines.length === 1 ? "" : "s"} in the cart will be cleared — hold the bill first to keep it.`, { danger: true, confirmLabel: "Clear & Start New" }))) return;
+      newSale();
+    };
+  });
 
   // ── Hold / recall: park the cart on the server so any counter of the branch can pick it up ──
   async function holdBill() {
@@ -1058,9 +1106,13 @@ export default function PosPage() {
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 sm:flex-1">
           <p className="text-[12.5px] text-muted">
-            <Link href="/sales" className="text-brand-700 hover:underline">
-              Sales
-            </Link>{" "}
+            {posOnly ? (
+              "Sales"
+            ) : (
+              <Link href="/sales" className="text-brand-700 hover:underline">
+                Sales
+              </Link>
+            )}{" "}
             / POS
           </p>
           <h1 className="break-words text-[22px] font-bold tracking-tight text-ink sm:text-[26px]">POS · {current?.name ?? "All Branches"}</h1>
@@ -1085,9 +1137,36 @@ export default function PosPage() {
               Pending sync · {queue.length}
             </Button>
           )}
+          {/* Scan / search: typed searches here; a USB scanner adds products wherever the cursor is */}
+          <div className="relative w-full min-w-0 sm:w-80">
+            <ScanLine className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+            <input
+              ref={searchRef}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={onSearchKey}
+              placeholder="Scan barcode or search product"
+              aria-label="Scan barcode or search product"
+              className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-9 text-sm placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+            />
+            {search && (
+              <button onClick={() => setSearch("")} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700" aria-label="Clear search">
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
           {!needBranch.blocked &&
             canShift &&
             (shift ? (
+              posOnly ? (
+                // Counter cashiers close from Sign Out, not from Shifts & Cash
+                <span
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-brand-300 bg-brand-50 px-2.5 text-xs font-semibold text-brand-800"
+                  title="Your open shift — it closes when you sign out (count the drawer then)"
+                >
+                  <LockKeyholeOpen className="size-3.5" /> Shift {shift.shiftNo.split("/").pop()} · float {inr0(shift.openingFloat)}
+                </span>
+              ) : (
               <Link
                 href="/shifts"
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-brand-300 bg-brand-50 px-2.5 text-xs font-semibold text-brand-800"
@@ -1095,6 +1174,7 @@ export default function PosPage() {
               >
                 <LockKeyholeOpen className="size-3.5" /> Shift {shift.shiftNo.split("/").pop()} · float {inr0(shift.openingFloat)}
               </Link>
+              )
             ) : (
               <Button
                 variant={store?.requireOpenShift ? "primary" : "secondary"}
@@ -1105,6 +1185,12 @@ export default function PosPage() {
                 Open Shift
               </Button>
             ))}
+          {/* The drawer: cash out for small expenses, cash in, cash drop — each with a voucher */}
+          {shift && online && !needBranch.blocked && (
+            <Button variant="secondary" icon={<Wallet className="size-4" />} onClick={() => setDrawerOpen(true)} title="Cash out for expenses, cash in, cash drop to the safe">
+              Drawer
+            </Button>
+          )}
           {lines.length > 0 && online && !needBranch.blocked && (
             <Button variant="secondary" icon={<PauseCircle className="size-4" />} onClick={() => setHoldLabel("")} title="Park this cart and serve the next farmer; recall it later on any counter">
               Hold Bill
@@ -1115,11 +1201,14 @@ export default function PosPage() {
               Recall · {holds.data?.length}
             </Button>
           )}
-          <Link href="/sales">
-            <Button variant="secondary" icon={<ReceiptText className="size-4" />}>
-              Invoices
-            </Button>
-          </Link>
+          {/* Counter cashiers have New Sale only */}
+          {!posOnly && (
+            <Link href="/sales">
+              <Button variant="secondary" icon={<ReceiptText className="size-4" />}>
+                Invoices
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -1167,35 +1256,17 @@ export default function PosPage() {
 
       {/* ── Products ── */}
       <div className="flex min-w-0 flex-col gap-3">
-        <div className="flex gap-2">
-          <div className="relative min-w-0 flex-1">
-            <ScanLine className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-            <input
-              ref={searchRef}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={onSearchKey}
-              autoFocus
-              placeholder="Scan barcode or search product"
-              aria-label="Scan barcode or search product"
-              className="h-11 w-full rounded-[10px] border border-line bg-surface pl-9 pr-9 text-sm placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-            />
-            {search && (
-              <button onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700" aria-label="Clear search">
-                <X className="size-4" />
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setCamOpen(true)}
-            className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-sm font-medium text-ink hover:border-brand-500"
-            title="Scan with the camera"
-          >
-            <Camera className="size-4" />
-            <span className="hidden sm:inline">Camera</span>
-          </button>
-        </div>
+        {/* Camera scanning is switched off here (USB scanners work anywhere on the page); kept for later:
+        <button
+          type="button"
+          onClick={() => setCamOpen(true)}
+          className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-sm font-medium text-ink hover:border-brand-500"
+          title="Scan with the camera"
+        >
+          <Camera className="size-4" />
+          <span className="hidden sm:inline">Camera</span>
+        </button>
+        */}
 
         {liveOffers.length > 0 && (
           <div className="flex gap-2 overflow-x-auto pb-1" aria-label="Offers today">
@@ -1356,14 +1427,14 @@ export default function PosPage() {
           </span>
         }
       >
-        {/* One grid, so the column split lines up on every row: farmer | agent · products | totals · total | actions.
+        {/* One grid: left = farmer & agent, products, bill total; right = amounts & payment (full height), actions.
             The page behind never scrolls; on wide screens only the product list does (phones: the whole bill stacks and scrolls) */}
         <div className="-mx-4 -my-4 grid min-h-0 flex-1 grid-cols-1 overflow-y-auto sm:-mx-5 lg:grid-cols-[minmax(0,1fr)_360px] lg:grid-rows-[auto_minmax(0,1fr)_auto] lg:overflow-hidden">
-          {/* Row 1 · Farmer */}
-          <div className="min-w-0 border-b border-line lg:border-r">
+          {/* Left · Row 1 · Farmer and agent */}
+          <div className="min-w-0 border-b border-line lg:col-start-1 lg:row-start-1 lg:border-r">
             {/* Customer */}
             <section className="min-w-0 space-y-2 p-4">
-              <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2 md:grid-cols-3">
                 <Input
                   type="tel"
                   inputMode="numeric"
@@ -1389,6 +1460,19 @@ export default function PosPage() {
                     className="h-11"
                   />
                 )}
+                {/* Agent (optional) — internal reference only: shown in sales lists and details, not on the printed bill */}
+                <Dropdown
+                  options={agentOptions}
+                  value={agentId}
+                  onChange={setAgentId}
+                  placeholder="Agent (optional)"
+                  isSearch
+                  searchPlaceholder="Search name, agent ID or mobile…"
+                  emptyText={can("vendors.create") ? "No agents — add them under Agents" : "No agents yet"}
+                  allowClear
+                  aria-label="Agent"
+                  className="h-11 min-[400px]:col-span-2 md:col-span-1"
+                />
               </div>
               {!customer && (
                 <CfFarmerPicker
@@ -1498,24 +1582,9 @@ export default function PosPage() {
               </div>
             )}
           </div>
-          {/* Row 1 · Agent (optional) — internal reference only: shown in sales lists and details, not on the printed bill */}
-          <section className="min-w-0 border-b border-line p-4">
-            <p className="mb-1 text-xs font-medium text-slate-600">Agent</p>
-            <Dropdown
-              options={agentOptions}
-              value={agentId}
-              onChange={setAgentId}
-              placeholder="Choose Agent"
-              isSearch
-              searchPlaceholder="Search name, agent ID or mobile…"
-              emptyText={can("vendors.create") ? "No agents — add them under Agents" : "No agents yet"}
-              allowClear
-              aria-label="Agent"
-            />
-          </section>
 
-          {/* Row 2 · Products: the only part that scrolls, under a sticky header */}
-          <div className="flex min-w-0 flex-col border-b border-line lg:min-h-0 lg:border-b-0 lg:border-r">
+          {/* Left · Row 2 · Products: the only part that scrolls, under a sticky header */}
+          <div className="flex min-w-0 flex-col border-b border-line lg:col-start-1 lg:row-start-2 lg:min-h-0 lg:border-b-0 lg:border-r">
             {/* Phones: each line reflows into a card (name, then qty · rate · disc, then amount) instead of a sideways-scrolling table */}
             {lines.length === 0 ? (
               <div className="px-4 py-16 text-center">
@@ -1684,8 +1753,8 @@ export default function PosPage() {
             )}
           </div>
 
-          {/* Row 2 · Totals and payment: sized to fit; scrolls only if it can't (e.g. a long split) */}
-          <div className="min-w-0 bg-paper-2/40 lg:min-h-0 lg:overflow-y-auto">
+          {/* Right · Rows 1–2 · Amounts and payment, full height: scrolls only if it can't fit (e.g. a long split) */}
+          <div className="min-w-0 bg-paper-2/40 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto">
             {/* Totals */}
             {lines.length > 0 && (
               <section className="border-b border-line p-4">
@@ -1880,11 +1949,11 @@ export default function PosPage() {
           </div>
 
           {/* Row 3 · Bill total | actions */}
-          <div className="min-w-0 border-t border-line px-4 py-3 sm:px-5 lg:border-r">
+          <div className="min-w-0 border-t border-line px-4 py-3 sm:px-5 lg:col-start-1 lg:row-start-3 lg:border-r">
             <p className="text-xs text-muted">Bill Total</p>
             <p className="num font-display text-2xl font-bold leading-tight text-ink">{inr(summary.total)}</p>
           </div>
-          <div className="flex items-center justify-end gap-2 border-t border-line px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+          <div className="flex items-center justify-end gap-2 border-t border-line px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 lg:col-start-2 lg:row-start-3">
             {lines.length > 0 && (
               <Button variant="danger" className="h-11" icon={<Trash2 className="size-4" />} onClick={newSale}>
                 Clear Cart
@@ -2000,6 +2069,27 @@ export default function PosPage() {
 
       {/* Camera stays open: every barcode read adds that product to the cart, item after item */}
       <LazyCameraScanner open={camOpen} onClose={() => setCamOpen(false)} continuous title="Scan Products" onScan={(code) => scanCode(code, true)} />
+
+      {/* The scanner stays on behind this: the next scan closes it and carries on */}
+      <Modal
+        open={!!scanAlert}
+        onClose={() => {
+          setScanAlert(null);
+        }}
+        title={scanAlert?.title ?? ""}
+        size="sm"
+        footer={
+          <Button
+            onClick={() => {
+              setScanAlert(null);
+            }}
+          >
+            OK
+          </Button>
+        }
+      >
+        <p className="text-sm text-slate-600">{scanAlert?.message}</p>
+      </Modal>
 
       <Modal
         open={!!overLimit}
@@ -2140,29 +2230,65 @@ export default function PosPage() {
       </Modal>
 
       <Modal
-        open={openShift}
-        onClose={() => setOpenShift(false)}
-        title="Open Shift"
+        open={openShift || mustOpenShift}
+        onClose={() => !mustOpenShift && setOpenShift(false)}
+        title={mustOpenShift ? `Welcome, ${user?.name ?? ""} — Open Your Shift` : "Open Shift"}
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setOpenShift(false)}>
-              Cancel
-            </Button>
+            {mustOpenShift ? (
+              <Button variant="secondary" onClick={logout}>
+                Sign Out
+              </Button>
+            ) : (
+              <Button variant="secondary" onClick={() => setOpenShift(false)}>
+                Cancel
+              </Button>
+            )}
             <Button type="submit" form="pos-open-shift" loading={openingShift}>
               Open Shift
             </Button>
           </>
         }
       >
-        <form id="pos-open-shift" onSubmit={doOpenShift}>
-          <label className="text-xs text-muted">
-            Opening Cash in the Drawer (₹)
+        <form id="pos-open-shift" onSubmit={doOpenShift} className="space-y-3">
+          {lastFloat && (
+            <div className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900">
+              <p>
+                The drawer should have <b className="num">{inr(lastFloat.floatKept)}</b>
+              </p>
+              <p className="text-xs text-sky-800">
+                Left by {lastFloat.cashier ?? "the last cashier"} · shift {lastFloat.shiftNo}
+                {lastFloat.closedAt ? ` · ${dateTime(lastFloat.closedAt)}` : ""}
+              </p>
+            </div>
+          )}
+          <label className="block text-xs text-muted">
+            {lastFloat ? "Count the drawer and type what you find (₹)" : "Opening Cash in the Drawer (₹)"}
             <Input type="number" min="0" step="1" value={openingFloat} onChange={(e) => setOpeningFloat(e.target.value)} autoFocus required className="num mt-1 h-11 text-lg" />
           </label>
-          <p className="mt-2 text-xs text-muted">Count the float before the first bill. Cash sales, refunds and cash expenses are tallied against this shift when you close it.</p>
+          {lastFloat && openingFloat !== "" && (
+            <p className={cx("rounded-lg px-3 py-1.5 text-xs font-semibold", Math.abs(floatGap) < 0.5 ? "bg-brand-50 text-brand-800" : "bg-red-50 text-red-700")}>
+              {Math.abs(floatGap) < 0.5 ? "Matches — good to go" : `${floatGap < 0 ? "Short" : "Over"} by ${inr(Math.abs(floatGap))} — the manager will be told`}
+            </p>
+          )}
+          {Math.abs(floatGap) >= 0.5 && (
+            <label className="block text-xs text-muted">
+              Why is it different? (required)
+              <Input value={openingReason} onChange={(e) => setOpeningReason(e.target.value)} placeholder="e.g. ₹100 taken by manager for change" className="mt-1" />
+            </label>
+          )}
+          {lastFloat?.pendingApproval && (
+            <label className="block text-xs text-muted">
+              Shift {lastFloat.shiftNo} closed without a manager — Manager PIN to approve it (required)
+              <Input type="password" inputMode="numeric" autoComplete="off" value={openingPin} onChange={(e) => setOpeningPin(e.target.value)} className="num mt-1" />
+            </label>
+          )}
+          <p className="text-xs text-muted">Count the float before the first bill. Cash sales, refunds and cash paid out are tallied against this shift when you close it.</p>
         </form>
       </Modal>
+
+      {drawerOpen && shift && <CounterCashModal shift={shift} store={store} onClose={() => setDrawerOpen(false)} onChanged={() => void shiftQ.reload()} />}
 
       <PrintPortal className="thermal-host">{printData && <ThermalReceipt data={printData} settings={store} width={receiptWidth(store)} />}</PrintPortal>
     </div>

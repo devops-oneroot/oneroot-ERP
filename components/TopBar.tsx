@@ -12,6 +12,7 @@ import {
   Menu,
   Moon,
   Package,
+  Plus,
   Receipt,
   Search,
   ShoppingCart,
@@ -25,17 +26,19 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { isPosOnly, useAuth } from "@/lib/auth";
+import type { Shift } from "@/lib/types";
+import { CloseShiftModal } from "./ShiftClose";
 import type { Permission } from "@/lib/permissions";
 import { useBranch } from "@/lib/branch";
 import { useTheme } from "@/lib/theme";
-import { cartOwner, requestOpenBill, useCartCount } from "@/lib/cart";
+import { cartOwner, requestNewSale, requestOpenBill, useCartCount } from "@/lib/cart";
 import { date, inr, n, qty } from "@/lib/format";
 import { useDebounced } from "@/lib/hooks";
 import { NotificationBell } from "./Notifications";
 import { ThemeToggle } from "./ThemeToggle";
 import { ProductScan } from "./ProductScan";
-import { cx, InfinityLoader, TOP_ICON_BUTTON, useConfirm } from "./ui";
+import { cx, errMsg, InfinityLoader, LOGOS, Logo, TOP_ICON_BUTTON, useConfirm, useToast } from "./ui";
 
 interface SearchResults {
   products: {
@@ -528,8 +531,26 @@ function UserMenu() {
   const { open, setOpen, toggle, box } = usePanel();
   const confirm = useConfirm();
   const { theme, toggle: toggleTheme } = useTheme();
+  const toast = useToast();
+  // Counter cashiers count the drawer and close their shift as they sign out
+  const [closing, setClosing] = useState<Shift | null>(null);
 
   if (!user) return null;
+
+  async function signOut() {
+    setOpen(false);
+    if (isPosOnly(user)) {
+      let shift: Shift | null = null;
+      try {
+        shift = await api.get<Shift | null>("/shifts/current");
+      } catch (e) {
+        toast.error(errMsg(e));
+        return;
+      }
+      if (shift) return setClosing(shift);
+    }
+    if (await confirm("Sign out of OneRoot ERP? Anything not saved on this page will be lost.", { danger: true, confirmLabel: "Sign Out" })) logout();
+  }
   const roleLabel = user.roleTemplate?.name ?? user.role.charAt(0) + user.role.slice(1).toLowerCase();
 
   return (
@@ -602,16 +623,23 @@ function UserMenu() {
             {theme === "dark" ? "Light Mode" : "Dark Mode"}
           </button>
           <button
-            onClick={async () => {
-              setOpen(false);
-              if (await confirm("Sign out of OneRoot ERP? Anything not saved on this page will be lost.", { danger: true, confirmLabel: "Sign Out" })) logout();
-            }}
+            onClick={() => void signOut()}
             className="flex w-full shrink-0 items-center gap-3 border-t border-slate-100 px-4 py-3 text-sm font-medium text-red-600 hover:bg-red-50 sm:py-2.5"
           >
             <LogOut className="size-4" /> Sign Out
           </button>
         </Panel>
       )}
+      <CloseShiftModal
+        shift={closing}
+        saveLabel="Close Shift & Sign Out"
+        onClose={() => setClosing(null)}
+        onSaved={() => {
+          setClosing(null);
+          toast.success("Shift closed");
+          logout();
+        }}
+      />
     </div>
   );
 }
@@ -752,7 +780,10 @@ function CartButton() {
 }
 
 export function TopBar({ onMenu }: { onMenu: () => void }) {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
+  // Counter cashiers: New Sale only, so nothing here may lead to another page
+  const posOnly = isPosOnly(user);
+  const router = useRouter();
   // Nothing this user may search (a custom role with none of those modules): no search at all
   const canSearch = useSearchKinds().length > 0;
   // Search hides behind a button (inline when opened; a second row on phones)
@@ -767,13 +798,21 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
         searchOpen ? "flex-wrap" : "flex-nowrap",
       )}
     >
-      <button onClick={onMenu} className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-surface lg:hidden" aria-label="Open menu">
-        <Menu className="size-5" />
-      </button>
+      {!posOnly && (
+        <button onClick={onMenu} className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-surface lg:hidden" aria-label="Open menu">
+          <Menu className="size-5" />
+        </button>
+      )}
+      {/* Counter cashiers have no sidebar, so the brand sits here */}
+      {posOnly && (
+        <div className="mr-1 hidden h-11 shrink-0 items-center border-r border-line pr-3 sm:flex">
+          <Logo logo={LOGOS.horizontal} priority className="flex h-10 items-center rounded-[10px] px-3 ring-1 ring-brand-100" imageClassName="w-[112px]" />
+        </div>
+      )}
       <BranchPicker />
       {/* Search sits at the right end, beside POS, notifications and the user menu */}
       <div className="min-w-0 flex-1" />
-      {canSearch && (
+      {canSearch && !posOnly && (
         <>
           <GlobalSearch expanded={searchOpen} onExpand={openSearch} onCollapse={closeSearch} />
           {/* Opens the search; once open, wider screens show the box in its place and phones keep it as a close button */}
@@ -805,7 +844,21 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
       )}
       */}
       {can("sales.bill") && <CartButton />}
-      <NotificationBell />
+      {/* Counter cashiers: start a fresh bill */}
+      {posOnly && (
+        <button
+          type="button"
+          onClick={() => {
+            if (!requestNewSale()) router.push("/sales/new");
+          }}
+          className={TOP_ICON_BUTTON}
+          aria-label="New sale"
+          title="New Sale"
+        >
+          <Plus className="size-5" />
+        </button>
+      )}
+      {!posOnly && <NotificationBell />}
       {/* Phones: in the account sheet instead, to keep the bar on one row */}
       <div className="hidden sm:contents">
         <ThemeToggle />

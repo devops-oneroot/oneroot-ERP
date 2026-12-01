@@ -571,6 +571,8 @@ function UserForm({
   const [allBranches, setAllBranches] = useState(!branchIds.length);
   const { branches, loading: branchesLoading } = useBranchOptions();
   const [password, setPassword] = useState("");
+  // Manager approval PIN (discounts, returns, counter cash): only for people who may approve
+  const [pin, setPin] = useState("");
   const [saving, setSaving] = useState(false);
   const [newRole, setNewRole] = useState(false);
   // A role just made from here, shown until the reloaded list has it
@@ -586,6 +588,8 @@ function UserForm({
   // Exactly the role's permissions — nothing is ticked per person
   const permissions: Permission[] =
     role === "ADMIN" ? [] : template ? normalizePermissions(template.permissions) : user && !departmentId ? rolePerms(role, builtIns) : [];
+
+  const mayHoldPin = editing && (role === "ADMIN" || permissions.includes("approvals.decide"));
 
   const pick = (r: Role, t: RoleTemplate | null) => {
     setRole(r);
@@ -608,6 +612,7 @@ function UserForm({
     if (!departmentId) return toast.error("Choose the user's department");
     if (departmentId !== "admin" && !templateId) return toast.error("Choose the user's role in the department");
     if (!allBranches && !branchIds.length) return toast.error("Choose the user's branches, or All Branches");
+    if (pin && !/^\d{4,6}$/.test(pin)) return toast.error("The approval PIN must be 4 to 6 digits");
     const discount = maxDiscount.trim() === "" ? null : Number(maxDiscount);
     if (canSetDiscount && discount !== null && !(discount >= 0 && discount <= 100)) return toast.error("Max discount must be between 0 and 100%");
     setSaving(true);
@@ -617,6 +622,7 @@ function UserForm({
         const body: Record<string, unknown> = { name: name.trim(), phone: phone.trim(), designation: designation.trim(), branchIds: allBranches ? [] : branchIds };
         if (!isSelf) Object.assign(body, outranks ? {} : access, { isActive });
         if (password) body.password = password;
+        if (mayHoldPin && pin) body.pin = pin;
         if (canSetDiscount) body.maxDiscountPct = discount;
         await api.patch(`/users/${user.id}`, body);
         toast.success(password ? "User updated and password reset" : "User updated");
@@ -673,6 +679,15 @@ function UserForm({
         >
           <Input isPassword autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={6} required={!editing} />
         </Field>
+        {mayHoldPin && (
+          <Field
+            label="Manager Approval PIN"
+            className="sm:col-span-2"
+            hint={`${user?.hasPin ? "Set — type a new one to change it" : "Not set yet"}. 4–6 digits, typed at the counter to approve discounts, returns, shift closes and cash in / out.`}
+          >
+            <Input isPassword inputMode="numeric" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder={user?.hasPin ? "••••" : "e.g. 4821"} />
+          </Field>
+        )}
         <div className="sm:col-span-2">
           <DepartmentRolePicker
             role={role}

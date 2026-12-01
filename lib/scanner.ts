@@ -2,6 +2,11 @@
 
 import { useEffect, useRef } from "react";
 
+/** Average gap between a scanner's keystrokes is well under this (ms); a person typing is slower */
+const MAX_KEY_GAP = 60;
+/** A pause this long (ms) ends a burst */
+const RESET_GAP = 120;
+
 /**
  * Listens for a hardware barcode scanner anywhere on the page. Scanners "type" the code very fast and
  * finish with Enter, so a burst of quick keystrokes ending in Enter is treated as a scan. If the burst
@@ -25,38 +30,60 @@ export function useScanner(
     let buffer = "";
     let first = 0;
     let last = 0;
+    let target: HTMLElement | null = null;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+
+    /** True when the keys so far came in at scanner speed (humans pause between keys; a scanner never does) */
+    const fast = (code: string, now: number, min: number) => code.length >= min && (now - first) / code.length <= MAX_KEY_GAP;
+
+    const deliver = (code: string, t: HTMLElement | null) => {
+      if (t && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) && t.value.endsWith(code)) {
+        // Put the box back the way it was, through React's own value setter so state stays in step
+        const proto = t instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        setter?.call(t, t.value.slice(0, -code.length));
+        t.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      handler.current(code);
+    };
 
     const onKey = (e: KeyboardEvent) => {
       const now = Date.now();
-      // Humans pause between keys; a scanner never does
-      if (now - last > 120) {
+      clearTimeout(idle);
+      if (now - last > RESET_GAP) {
         buffer = "";
         first = now;
       }
       last = now;
-      if (e.key === "Enter") {
+      // Most scanners end with Enter; some are set up to end with Tab
+      if (e.key === "Enter" || e.key === "Tab") {
         const code = buffer;
         buffer = "";
-        const perKey = code.length ? (now - first) / code.length : 999;
-        if (code.length < 4 || perKey > 60) return;
+        if (!fast(code, now, 4)) return;
         const t = e.target as HTMLElement | null;
         if (skipRef.current?.(t)) return;
         e.preventDefault();
         e.stopPropagation();
-        if (t && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) && t.value.endsWith(code)) {
-          // Put the box back the way it was, through React's own value setter so state stays in step
-          const proto = t instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-          setter?.call(t, t.value.slice(0, -code.length));
-          t.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        handler.current(code);
+        deliver(code, t);
         return;
       }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) buffer += e.key;
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        buffer += e.key;
+        target = e.target as HTMLElement | null;
+        // Scanners set up with no end key: a fast burst that simply stops is a scan too
+        idle = setTimeout(() => {
+          const code = buffer;
+          if (!fast(code, last, 6) || skipRef.current?.(target)) return;
+          buffer = "";
+          deliver(code, target);
+        }, RESET_GAP);
+      }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      clearTimeout(idle);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [enabled]);
 }
 

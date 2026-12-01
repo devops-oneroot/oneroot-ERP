@@ -33,6 +33,8 @@ export const PERMISSIONS = [
   { key: 'approvals.edit', section: 'Sales & Customers', module: 'Override Approvals', action: 'edit', label: 'Edit override approvals — not in use yet', roles: [], planned: true },
   { key: 'approvals.delete', section: 'Sales & Customers', module: 'Override Approvals', action: 'delete', label: 'Delete override approvals — not in use yet', roles: [], planned: true },
   { key: 'approvals.decide', section: 'Sales & Customers', module: 'Override Approvals', action: 'other', label: 'Approve / Reject', roles: ['MANAGER'] },
+  // Counter cashiers: no role gets this by default — tick it on the counter cashier's role (with the billing ticks they need)
+  { key: 'pos.only', section: 'Sales & Customers', module: 'POS Counter', action: 'other', label: 'Counter Only: sign in only on registered counter PCs (Admin → POS Counters); the menu shows New Sale only', roles: [] },
   // Purchases
   { key: 'vendors.view', section: 'Purchases', module: 'Vendors & Agents', action: 'view', label: 'Vendors, agents and their ledgers', roles: ['MANAGER', 'ACCOUNTANT'] },
   { key: 'vendors.create', section: 'Purchases', module: 'Vendors & Agents', action: 'create', label: 'Add vendors and agents', roles: ['MANAGER', 'ACCOUNTANT'] },

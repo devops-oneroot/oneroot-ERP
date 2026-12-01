@@ -410,7 +410,31 @@ export interface CashBreakdown {
   cashRefunds: number;
   /** Cash handed back for bills cancelled in this shift that were paid in an earlier (closed) shift or none */
   cashCancellations?: number;
+  /** Cash put in / dropped to the safe mid-shift (manager-approved) */
+  cashIn?: number;
+  cashDrops?: number;
   expected: number;
+}
+
+/** At a POS counter: the float the drawer should hold (left by the last shift on this counter) */
+export interface CounterFloat {
+  counter: { id: string; name: string } | null;
+  last: { shiftNo: string; floatKept: number; closedAt: string | null; cashier: string | null; pendingApproval: boolean } | null;
+}
+
+/** A drawer entry: cash paid out (expense), put in, or dropped to the safe */
+export interface DrawerEntry {
+  kind: "OUT" | "IN" | "DROP";
+  id?: string;
+  voucherNo: string | null;
+  amount: number;
+  what: string;
+  person: string | null;
+  note: string | null;
+  at: string;
+  approvedBy: string | null;
+  cashier?: string;
+  shiftNo?: string;
 }
 
 export interface Shift {
@@ -435,6 +459,15 @@ export interface Shift {
   handedTo?: string | null;
   notes?: string | null;
   breakdown?: CashBreakdown;
+  /** POS counter the shift ran on (blind count + manager-approved close) */
+  terminalId?: string | null;
+  /** Float the last shift on the counter left, and why the opening count differed */
+  openingExpected?: Dec | null;
+  openingNote?: string | null;
+  /** When the blind count was saved */
+  countedAt?: string | null;
+  closeApprovedById?: string | null;
+  closeApprovalPending?: boolean;
   /** list only */
   deposited?: number;
   depositGap?: number;

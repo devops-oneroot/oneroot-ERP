@@ -14,6 +14,7 @@ type Saved = Record<string, { count: number; lines: unknown[] }>;
 let saved: Saved | null = null;
 const listeners = new Set<() => void>();
 const openers = new Set<() => void>();
+const starters = new Set<() => void>();
 
 function load(): Saved {
   if (saved) return saved;
@@ -83,4 +84,20 @@ export function useOpenBillHandler(openBill: () => void) {
 export function requestOpenBill() {
   openers.forEach((open) => open());
   return openers.size > 0;
+}
+
+/** POS page: start a fresh bill when the top bar's New Sale button is clicked */
+export function useNewSaleHandler(start: () => void) {
+  useEffect(() => {
+    starters.add(start);
+    return () => {
+      starters.delete(start);
+    };
+  }, [start]);
+}
+
+/** Starts a fresh bill on the POS page; false when no POS page is showing to do it */
+export function requestNewSale() {
+  starters.forEach((start) => start());
+  return starters.size > 0;
 }

@@ -17,7 +17,8 @@ export default function LoginPage() {
   const [deviceName, setDeviceName] = useState("");
 
   useEffect(() => {
-    if (!loading && (user || supplier)) router.replace(homeFor(supplier));
+    // Each kind of account lands on its own screen: suppliers their stock, counter staff the POS, the rest the ERP
+    if (!loading && (user || supplier)) router.replace(homeFor(supplier, user));
   }, [loading, user, supplier, router]);
 
   async function submit(e: React.FormEvent) {
@@ -32,7 +33,8 @@ export default function LoginPage() {
         setDeviceName(kind.deviceCapture.suggestedName);
         return;
       }
-      router.replace(kind === "vendor" ? "/supplier" : "/dashboard");
+      // Staff go where their role belongs (ERP or POS counter) once the session is set, by the effect above
+      if (kind === "vendor") router.replace("/supplier");
     } catch (err) {
       setError(errMsg(err));
     } finally {
