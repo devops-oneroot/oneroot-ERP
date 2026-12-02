@@ -13,6 +13,12 @@ const nextConfig: NextConfig = {
       validationLevel: "manual-warning",
     },
   },
+  // Landing page (app/page.tsx) is switched off for now: "/" always opens the sign-in screen.
+  // /login already forwards a signed-in user to their home page. Delete this to bring the landing page back.
+  // permanent: false (307) so browsers don't cache it and the landing page can return later.
+  async redirects() {
+    return [{ source: "/", destination: "/login", permanent: false }];
+  },
   // Shareable attachment links (https://erp.oneroot.farm/files/<id>.jpg?exp=…&sig=…) are served by the API
   async rewrites() {
     const api = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api").replace(/\/+$/, "");
