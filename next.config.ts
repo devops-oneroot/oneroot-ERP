@@ -32,7 +32,8 @@ const nextConfig: NextConfig = {
         loaders: ["@tailwindcss/turbopack"],
         as: "*.css",
         // Not next/font's generated CSS: on Vercel its font URLs carry a query the Tailwind loader breaks
-        condition: { not: { path: /internal\/font\// } },
+        // ('foreign' = node_modules and Next.js internals such as [next]/internal/font/…; the path check alone missed it)
+        condition: { all: [{ not: "foreign" }, { not: { path: /internal\/font\// } }] },
       },
     },
   },
