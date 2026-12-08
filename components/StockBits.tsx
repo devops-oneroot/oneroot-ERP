@@ -32,6 +32,8 @@ export const MOVEMENT_LABEL: Record<MovementType, string> = {
   DAMAGED: "Damaged",
   TRANSFER_IN: "Transfer In",
   TRANSFER_OUT: "Transfer Out",
+  UNPACK_OUT: "Pack Opened",
+  UNPACK_IN: "From Pack",
 };
 
 export const MOVEMENT_TYPES = Object.keys(MOVEMENT_LABEL) as MovementType[];
@@ -48,6 +50,8 @@ const movementTone: Record<MovementType, "slate" | "green" | "amber" | "red" | "
   DAMAGED: "red",
   TRANSFER_IN: "violet",
   TRANSFER_OUT: "violet",
+  UNPACK_OUT: "slate",
+  UNPACK_IN: "blue",
 };
 
 export function MovementBadge({ type }: { type: MovementType }) {

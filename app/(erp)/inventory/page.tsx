@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ArrowLeftRight, ArrowRight, Boxes, CalendarClock, ClipboardList, Download, IndianRupee, PackageX, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, ArrowRight, Boxes, CalendarClock, ClipboardList, Download, IndianRupee, PackageOpen, PackageX, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -39,6 +39,8 @@ import { date, dateTime, daysUntil, downloadCsv, inr, inr0, n, qty } from "@/lib
 import { useApi, useDebounced } from "@/lib/hooks";
 import type { Batch, Paged, StockMovement, StockTransfer } from "@/lib/types";
 import { LazyStockAdjustModal, LazyTransferModal } from "@/components/lazy";
+import { UnpackModal } from "@/components/UnpackModal";
+import { approvalLevel } from "@/lib/permissions";
 
 type Tab = "batches" | "low" | "movements" | "transfers";
 const TABS: Tab[] = ["batches", "low", "movements", "transfers"];
@@ -159,6 +161,7 @@ export default function InventoryPage() {
       {tab === "batches" && (
         <BatchesTab
           version={version}
+          onChanged={bump}
           onWriteOff={(b) =>
             setAdjust({
               product: b.product ? { id: b.product.id, name: b.product.name, unit: b.product.unit } : null,
@@ -191,9 +194,12 @@ export default function InventoryPage() {
   );
 }
 
-function BatchesTab({ version, onWriteOff }: { version: number; onWriteOff: (b: Batch) => void }) {
-  const { can, isAdmin } = useAuth();
+function BatchesTab({ version, onWriteOff, onChanged }: { version: number; onWriteOff: (b: Batch) => void; onChanged: () => void }) {
+  const { can, isAdmin, user } = useAuth();
   const [editBatch, setEditBatch] = useState<Batch | null>(null);
+  // Open a pack into the products inside it: L2 (manager) and above, not for serial-numbered products
+  const canUnpack = approvalLevel(user) >= 2;
+  const [unpackBatch, setUnpackBatch] = useState<string | null>(null);
   const showCost = useSeeCostPrice();
   // Batches from every branch are listed together while viewing All branches
   const showBranch = useBranch().currentId === "all";
@@ -363,6 +369,17 @@ function BatchesTab({ version, onWriteOff }: { version: number; onWriteOff: (b: 
                             Edit
                           </Button>
                         )}
+                        {canUnpack && n(b.quantity) > 0 && b.product && !b.product.trackSerial && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<PackageOpen className="size-3.5" />}
+                            title="Several products came packed as this one item: open it into the products inside"
+                            onClick={() => setUnpackBatch(b.id)}
+                          >
+                            Unpack
+                          </Button>
+                        )}
                         {isExpired && n(b.quantity) > 0 && can("inventory.adjust") && (
                           <Button variant="secondary" size="sm" className="text-red-700" onClick={() => onWriteOff(b)}>
                             Write Off
@@ -378,6 +395,17 @@ function BatchesTab({ version, onWriteOff }: { version: number; onWriteOff: (b: 
         </Table>
       )}
       {data && <Pagination page={data.page} totalPages={data.totalPages} total={data.total} onPage={setPage} />}
+      {unpackBatch && (
+        <UnpackModal
+          batchId={unpackBatch}
+          onClose={() => setUnpackBatch(null)}
+          onDone={() => {
+            setUnpackBatch(null);
+            void reload();
+            onChanged();
+          }}
+        />
+      )}
       {editBatch && (
         <EditBatchModal
           batch={editBatch}

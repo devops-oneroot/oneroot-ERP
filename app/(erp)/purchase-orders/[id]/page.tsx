@@ -8,6 +8,7 @@ import {
   Clock,
   CornerUpLeft,
   FileDown,
+  FilePenLine,
   FileText,
   Mail,
   PackageCheck,
@@ -23,6 +24,7 @@ import { ApprovalChain } from "@/components/ApprovalChain";
 import { Attachments } from "@/components/Attachments";
 import { NotesPanel } from "@/components/NotesPanel";
 import { PaymentPanel } from "@/components/PaymentPanel";
+import { PoAmendModal, PoRevisions } from "@/components/PoAmend";
 import { PrintPortal } from "@/components/PrintPortal";
 import { useCounts } from "@/components/Notifications";
 import { isInterState } from "@/components/PoForm";
@@ -74,6 +76,9 @@ export default function PurchaseOrderDetailPage() {
   const [cancelling, setCancelling] = useState(false);
   const [sending, setSending] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
+  const [amending, setAmending] = useState(false);
+  /** The amendment whose changes are being emailed to the vendor */
+  const [mailRev, setMailRev] = useState<number | null>(null);
   const { data: po, error, loading, reload } = useApi<PurchaseOrder>(`/purchase-orders/${id}`);
   const { data: store } = useApi<StoreSettings>("/settings");
 
@@ -159,6 +164,7 @@ export default function PurchaseOrderDetailPage() {
             {po.poNo}
             <StatusBadge status={po.displayStatus ?? po.status} />
             {po.round > 1 && <Badge tone="violet">Round {po.round}</Badge>}
+            {(po.revision ?? 0) > 0 && <Badge tone="amber">Rev {po.revision}</Badge>}
           </span>
         }
         subtitle={`${v?.name ?? "Vendor"} · ${date(po.orderDate)} · ${inr(po.totalAmount)}`}
@@ -188,6 +194,12 @@ export default function PurchaseOrderDetailPage() {
             {po.canEdit && isBuyer && (
               <Button variant="edit" icon={<Pencil className="size-4" />} onClick={() => router.push(`/purchase-orders/${po.id}/edit`)}>
                 {editLabel}
+              </Button>
+            )}
+            {/* L2 and above: change items agreed with the vendor after approval, without re-approval */}
+            {po.canAmend && (
+              <Button variant="edit" icon={<FilePenLine className="size-4" />} onClick={() => setAmending(true)}>
+                Amend PO
               </Button>
             )}
             {po.canEdit && can("purchases.cancel") && (
@@ -220,6 +232,21 @@ export default function PurchaseOrderDetailPage() {
       <StatusNotice po={po} lastNote={lastNote} />
       <LazyPoTermsModal open={termsOpen} onClose={() => setTermsOpen(false)} />
       {sending && <SendToVendorModal po={po} onClose={() => setSending(false)} onDone={() => { setSending(false); void reload(); }} />}
+      {mailRev !== null && (
+        <SendToVendorModal po={po} revision={mailRev} onClose={() => setMailRev(null)} onDone={() => { setMailRev(null); void reload(); }} />
+      )}
+      {amending && (
+        <PoAmendModal
+          po={po}
+          onClose={() => setAmending(false)}
+          onDone={async (rev) => {
+            setAmending(false);
+            await reload();
+            // Sent to the vendor before: offer to email them just the changes
+            if (po.vendorEmailedAt && (can("po.create") || can("po.edit") || can("purchases.approve"))) setMailRev(rev);
+          }}
+        />
+      )}
 
       {/* Printed on its own from under <body>, so nothing in the app layout can shift its pages */}
       <PrintPortal className="sheet-host">
@@ -502,6 +529,12 @@ export default function PurchaseOrderDetailPage() {
         </Card>
         */}
       </div>
+
+      <PoRevisions
+        revisions={po.revisions ?? []}
+        canEmail={can("po.create") || can("po.edit") || can("purchases.approve")}
+        onEmail={(rev) => setMailRev(rev)}
+      />
 
       {showNotes && v && (
         <NotesPanel
@@ -863,8 +896,11 @@ const DECISION_COPY: Record<Decision, { title: string; button: string; variant: 
 const splitEmails = (s: string) => s.split(/[\s,;]+/).map((e) => e.trim()).filter(Boolean);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Send to Vendor: the PO emailed once, PDF attached, from the sender's mailbox, with CC typed here */
-function SendToVendorModal({ po, onClose, onDone }: { po: PurchaseOrder; onClose: () => void; onDone: () => void }) {
+/**
+ * Send to Vendor: the PO emailed once, PDF attached, from the sender's mailbox, with CC typed here.
+ * With `revision`: only that amendment's changes are emailed (once), the amended PO attached.
+ */
+function SendToVendorModal({ po, revision, onClose, onDone }: { po: PurchaseOrder; revision?: number; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const { user } = useAuth();
   const [cc, setCc] = useState("");
@@ -878,8 +914,11 @@ function SendToVendorModal({ po, onClose, onDone }: { po: PurchaseOrder; onClose
     if (badCc.length) return toast.error(`Not a valid email: ${badCc.join(", ")}`);
     setSaving(true);
     try {
-      const r = await api.post<{ to: string; cc: string[]; from: string; fallback?: string | null }>(`/purchase-orders/${po.id}/email`, { cc: ccList });
-      toast.success(`${po.poNo} sent to ${r.to}${r.cc.length ? ` (cc ${r.cc.join(", ")})` : ""} from ${r.from}${r.fallback ? ` — shared account: ${r.fallback}` : ""}`);
+      const r = await api.post<{ to: string; cc: string[]; from: string; fallback?: string | null }>(
+        revision ? `/purchase-orders/${po.id}/amendments/${revision}/email` : `/purchase-orders/${po.id}/email`,
+        { cc: ccList },
+      );
+      toast.success(`${revision ? `Amendment ${revision} to ` : ""}${po.poNo} sent to ${r.to}${r.cc.length ? ` (cc ${r.cc.join(", ")})` : ""} from ${r.from}${r.fallback ? ` — shared account: ${r.fallback}` : ""}`);
       onDone();
     } catch (e) {
       toast.error(errMsg(e));
@@ -891,7 +930,7 @@ function SendToVendorModal({ po, onClose, onDone }: { po: PurchaseOrder; onClose
     <Modal
       open
       onClose={onClose}
-      title={`Send ${po.poNo} to Vendor`}
+      title={revision ? `Email Amendment ${revision} of ${po.poNo} to Vendor` : `Send ${po.poNo} to Vendor`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -920,7 +959,11 @@ function SendToVendorModal({ po, onClose, onDone }: { po: PurchaseOrder; onClose
           {badCc.length ? `Not a valid email: ${badCc.join(", ")}` : "Separate addresses with commas."}
         </span>
       </label>
-      <p className="mt-3 text-sm text-slate-600">The PO goes as a PDF attachment. A PO can be sent only once — the button is disabled after it is sent.</p>
+      <p className="mt-3 text-sm text-slate-600">
+        {revision
+          ? "The email lists only what changed in this amendment (added, removed, quantity or rate changed); the amended PO goes as a PDF attachment. The reason you typed is not sent. Each amendment can be emailed once."
+          : "The PO goes as a PDF attachment. A PO can be sent only once — the button is disabled after it is sent."}
+      </p>
     </Modal>
   );
 }
@@ -1074,7 +1117,7 @@ function PoPrint({ po, store, notApproved }: { po: PurchaseOrder; store: StoreSe
   const discount = round2(gross - n(po.subtotal));
 
   const details: [string, string][] = [
-    ["PO Number", po.poNo],
+    ["PO Number", po.revision ? `${po.poNo} (Amendment ${po.revision})` : po.poNo],
     ["PO Date", date(po.orderDate)],
     ["Expected Delivery", date(po.expectedDate)],
     ["Valid Till", validUntil ? `${date(validUntil)} · ${po.expiryDays} days` : po.expiryDays ? `${po.expiryDays} days from approval request` : "—"],

@@ -62,6 +62,10 @@ interface Props {
   product?: Product | null;
   onClose: () => void;
   onSaved: (p: Product) => void;
+  /** New product only: fields filled in to start with, e.g. brand / manufacturer from the vendor a pack came from */
+  preset?: { name?: string; brand?: string; manufacturer?: string; purchasePrice?: number };
+  /** New product only: no opening stock (its stock comes from elsewhere, e.g. an unpacked pack) */
+  noOpening?: boolean;
 }
 
 /** Create/edit product modal. The form state is re-created every time it opens. */
@@ -69,7 +73,7 @@ export function ProductForm(props: Props) {
   return props.open ? <ProductFormBody {...props} /> : null;
 }
 
-function ProductFormBody({ open, product, onClose, onSaved }: Props) {
+function ProductFormBody({ open, product, onClose, onSaved, preset, noOpening }: Props) {
   const toast = useToast();
   const { can } = useAuth();
   const { data: categories } = useApi<Category[]>("/categories");
@@ -79,7 +83,14 @@ function ProductFormBody({ open, product, onClose, onSaved }: Props) {
   const editing = !!product;
   // Whoever adds / edits products sets the purchase rate; a hidden one keeps the product's saved value
   const showCost = useSeeCostPrice() || can(editing ? "products.edit" : "products.create");
-  const [f, setF] = useState<FormState>(() => toForm(product));
+  const [f, setF] = useState<FormState>(() => {
+    const form = toForm(product);
+    if (product || !preset) return form;
+    for (const k of ["name", "brand", "manufacturer"] as const) if (preset[k]) form[k] = preset[k]!;
+    // The price field is entered incl. GST
+    if (preset.purchasePrice) form.purchasePrice = String(inclGst(preset.purchasePrice, form.gstRate));
+    return form;
+  });
   const [attrs, setAttrs] = useState<Attributes>(() => ({ ...(product?.attributes ?? {}) }));
   const [saving, setSaving] = useState(false);
   // Preview of the SKU a new product will get: ORI + category code + sub-category code + the sub-category's next number (11 digits in all)
@@ -376,7 +387,7 @@ function ProductFormBody({ open, product, onClose, onSaved }: Props) {
           {editing && <Checkbox label="Active" checked={!!f.isActive} onChange={(v) => set("isActive", v)} />}
         </div>
 
-        {!editing && (
+        {!editing && !noOpening && (
           <fieldset className="rounded-lg border border-dashed border-slate-300 p-3 sm:col-span-3">
             <legend className="px-1 text-xs font-medium text-slate-600">
               Opening stock (optional){current && branches.length > 1 ? ` · goes into ${current.name}` : ""}

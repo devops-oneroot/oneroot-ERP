@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { Barcode } from "@/components/Barcode";
 import { BatchDetails } from "@/components/BatchDetails";
+import { UnpackList } from "@/components/UnpackModal";
 import { BranchCode } from "@/components/BranchNotice";
 import { AttributeList } from "@/components/AttributeFields";
 import { SerialsPanel } from "@/components/SerialsPanel";
@@ -297,6 +298,13 @@ export default function ProductDetailPage() {
         showCost={showCost}
         canMoves={canMoves}
       />
+
+      {/* Packs of this product opened into their contents, or packs this product came out of (Stock & Batches → Unpack) */}
+      {can("inventory.view") && (
+        <div className="mt-4">
+          <UnpackList productId={p.id} />
+        </div>
+      )}
 
       {p.trackSerial && (
         <div className="mt-4">

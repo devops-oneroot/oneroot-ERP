@@ -32,7 +32,9 @@ export type MovementType =
   | "EXPIRED"
   | "DAMAGED"
   | "TRANSFER_IN"
-  | "TRANSFER_OUT";
+  | "TRANSFER_OUT"
+  | "UNPACK_OUT"
+  | "UNPACK_IN";
 
 /** Compact branch reference embedded in documents */
 export interface BranchRef {
@@ -584,7 +586,7 @@ export interface Batch {
   createdAt: string;
   branchId?: string;
   branch?: BranchRef | null;
-  product?: Pick<Product, "id" | "name" | "sku" | "unit" | "type" | "location" | "salePrice">;
+  product?: Pick<Product, "id" | "name" | "sku" | "unit" | "type" | "location" | "salePrice"> & { trackSerial?: boolean };
   /** Weighted average cost of the product's in-stock batches in the branch (batch list only) */
   avgCost?: number | null;
 }
@@ -1014,6 +1016,60 @@ export interface PoHistory {
   at: string;
 }
 
+/** One line of a PO amendment */
+export interface PoChange {
+  type: "ADDED" | "REMOVED" | "CHANGED";
+  productId: string;
+  name: string;
+  sku: string;
+  unit: string;
+  gstRate: number;
+  oldQty?: number;
+  newQty?: number;
+  oldRate?: number;
+  newRate?: number;
+  oldDiscountPct?: number;
+  newDiscountPct?: number;
+  oldAmount?: number;
+  newAmount?: number;
+  /** Already received on the line when it was amended */
+  received?: number;
+}
+
+/** An amendment to an approved PO (Rev 1, 2 …) */
+export interface PoRevision {
+  id: string;
+  revision: number;
+  reason: string;
+  changes: PoChange[];
+  totalBefore: Dec;
+  totalAfter: Dec;
+  userName: string;
+  createdAt: string;
+  /** Changes emailed to the vendor (once) and by whom */
+  emailedAt?: string | null;
+  emailedBy?: string | null;
+}
+
+/** A pack opened into the products inside it */
+export interface Unpack {
+  id: string;
+  unpackNo: string;
+  packQty: Dec;
+  packCost: Dec;
+  totalValue: Dec;
+  note?: string | null;
+  userName: string;
+  createdAt: string;
+  reversedAt?: string | null;
+  reversedBy?: string | null;
+  product: { id: string; name: string; sku: string; unit: string };
+  batch: { id: string; batchNo: string };
+  vendor?: { id: string; name: string } | null;
+  grn?: { id: string; grnNo: string } | null;
+  items: { id: string; qtyPerPack: Dec; quantity: Dec; unitCost: Dec; product: { id: string; name: string; sku: string; unit: string }; batch: { batchNo: string } }[];
+}
+
 /** When a PO is paid: after goods inward, 100% advance, or a partial advance (balance after goods inward) */
 export type PoPaymentTerm = "AFTER_GRN" | "ADVANCE_FULL" | "ADVANCE_PARTIAL";
 export const PO_PAYMENT_TERMS: { value: PoPaymentTerm; label: string; hint: string }[] = [
@@ -1076,6 +1132,12 @@ export interface PurchaseOrder {
   chain: ChainStep[];
   receivedPct: number;
   canEdit: boolean;
+  /** Amendments after approval: 0 = as approved, 1 = Rev 1 … */
+  revision?: number;
+  /** This user (L2 or above) may amend it now (detail only) */
+  canAmend?: boolean;
+  /** Amendments, newest first (detail only) */
+  revisions?: PoRevision[];
   /** Branch the goods are delivered to */
   branchId?: string | null;
   branch?: (BranchRef & { address?: string | null; city?: string | null }) | null;

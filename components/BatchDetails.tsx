@@ -28,6 +28,8 @@ interface BatchDetail extends Batch {
   returnedToVendor: number;
   transferredOut: number;
   adjusted: number;
+  /** + came out of a pack, − the pack was opened */
+  unpacked?: number;
   writtenOff: number;
   lastMovementAt: string | null;
   serials: { inStock: number; total: number } | null;
@@ -272,6 +274,7 @@ function BatchPanel({ b, unit, canMoves, allBranches }: { b: BatchDetail; unit: 
     ["Returned to Vendor", b.returnedToVendor ? `${qty(b.returnedToVendor)} ${unit}` : "—"],
     ["Transferred Out", b.transferredOut ? `${qty(b.transferredOut)} ${unit}` : "—"],
     ["Adjusted", b.adjusted ? `${b.adjusted > 0 ? "+" : ""}${qty(b.adjusted)} ${unit}` : "—"],
+    ...(b.unpacked ? ([["Unpacked", `${b.unpacked > 0 ? "+" : ""}${qty(b.unpacked)} ${unit}`]] as [string, React.ReactNode][]) : []),
     ["Expired / Damaged", b.writtenOff ? `${qty(b.writtenOff)} ${unit}` : "—"],
     ["In Stock", `${qty(b.quantity)} ${unit}`],
     ...(b.serials ? ([["Serials", `${b.serials.inStock} in stock of ${b.serials.total}`]] as [string, React.ReactNode][]) : []),
