@@ -1,0 +1,30 @@
+name: Deploy frontend
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-frontend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, ec2-frontend]
+    timeout-minutes: 30
+    env:
+      PM2_HOME: /home/ubuntu/.pm2
+    steps:
+      - name: Pull, build, reload
+        run: |
+          set -e
+          cd /home/ubuntu/oneroot-ERP-frontend
+          git fetch origin master
+          git reset --hard origin/master
+          npm ci
+          NODE_OPTIONS=--max-old-space-size=3072 npm run build
+          test -f .next/BUILD_ID
+          pm2 reload oneroot-erp-frontend
+          sleep 8
+          curl -fsS -o /dev/null http://localhost:3000/login
