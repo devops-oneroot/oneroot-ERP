@@ -769,6 +769,10 @@ export interface Payment {
   /** Advance booking the money was taken for, set against a bill from, or refunded on */
   bookingId?: string | null;
   booking?: { id: string; bookingNo: string } | null;
+  /** Who recorded it, where, and when it was entered (the list sends these) */
+  user?: { name: string } | null;
+  branch?: { name: string } | null;
+  createdAt?: string;
 }
 
 // ───────────────────────── Advance bookings ─────────────────────────
@@ -1449,6 +1453,10 @@ export interface Expense {
   reference?: string | null;
   notes?: string | null;
   user?: { name: string } | null;
+  branch?: { name: string } | null;
+  /** Spent on this van campaign */
+  vanTrip?: { id: string; tripNo: string } | null;
+  createdAt?: string;
 }
 
 export interface LedgerEntry {

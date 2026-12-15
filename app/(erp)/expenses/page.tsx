@@ -1,6 +1,7 @@
 "use client";
 
 import { Download, Plus, Tags } from "lucide-react";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { RequirePerm } from "@/components/AppShell";
 import { RecordedIn } from "@/components/BranchNotice";
@@ -12,6 +13,7 @@ import {
   EmptyRow,
   ErrorBox,
   Field,
+  Info,
   Input,
   LoadingRow,
   Modal,
@@ -30,7 +32,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { date, downloadCsv, inr, inr0, monthStart, n, today } from "@/lib/format";
+import { date, dateTime, downloadCsv, inr, inr0, monthStart, n, today } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 import { PAYMENT_MODES, modeLabel, type Expense, type ExpenseCategory, type Paged, type PaymentMode } from "@/lib/types";
 import { LazyCategoryManager } from "@/components/lazy";
@@ -58,6 +60,8 @@ function Expenses() {
   const [page, setPage] = useState(1);
   const [addOpen, setAddOpen] = useState(false);
   const [catsOpen, setCatsOpen] = useState(false);
+  /** The row clicked: its details popup */
+  const [openExpense, setOpenExpense] = useState<Expense | null>(null);
 
   const filters = { from, to, categoryId };
   const { data: categories, reload: reloadCats } = useApi<ExpenseCategory[]>("/expense-categories");
@@ -176,7 +180,14 @@ function Expenses() {
                   </EmptyRow>
                 ) : (
                   data.items.map((e) => (
-                    <tr key={e.id} className="group hover:bg-slate-50">
+                    <tr
+                      key={e.id}
+                      className="group cursor-pointer hover:bg-slate-50"
+                      onClick={() => setOpenExpense(e)}
+                      onKeyDown={(ev) => ev.key === "Enter" && ev.target === ev.currentTarget && setOpenExpense(e)}
+                      tabIndex={0}
+                      title="View details"
+                    >
                       <Td className="whitespace-nowrap">{date(e.expenseDate)}</Td>
                       <Td>
                         <span className="font-medium text-slate-900">{e.category?.name}</span>
@@ -192,8 +203,13 @@ function Expenses() {
                       <Td right className="font-medium">
                         {inr(e.amount)}
                       </Td>
+                      {/* The delete button must not also open the details popup */}
                       <Td right>
-                        {canDelete && <RowAction kind="delete" title="Delete expense" onClick={() => remove(e)} />}
+                        {canDelete && (
+                          <span className="inline-flex" onClick={(ev) => ev.stopPropagation()} onKeyDown={(ev) => ev.stopPropagation()}>
+                            <RowAction kind="delete" title="Delete expense" onClick={() => remove(e)} />
+                          </span>
+                        )}
                       </Td>
                     </tr>
                   ))
@@ -233,6 +249,23 @@ function Expenses() {
         </Card>
       </div>
 
+      {openExpense && (
+        <ExpenseDetails
+          expense={openExpense}
+          canOpenVan={can("van.view")}
+          onDelete={
+            canDelete
+              ? () => {
+                  const e = openExpense;
+                  setOpenExpense(null);
+                  void remove(e);
+                }
+              : undefined
+          }
+          onClose={() => setOpenExpense(null)}
+        />
+      )}
+
       <AddExpenseModal
         open={addOpen}
         categories={categories ?? []}
@@ -251,6 +284,70 @@ function Expenses() {
         }}
       />
     </>
+  );
+}
+
+/** Everything about one expense, opened by clicking its row */
+function ExpenseDetails({
+  expense: e,
+  canOpenVan,
+  onDelete,
+  onClose,
+}: {
+  expense: Expense;
+  canOpenVan: boolean;
+  onDelete?: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Expense Details"
+      footer={
+        <>
+          {onDelete && (
+            <Button variant="danger" onClick={onDelete} className="mr-auto">
+              Delete
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+        </>
+      }
+    >
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-4 py-3">
+        <div>
+          <p className="text-xs text-slate-500">{e.category?.name ?? "Expense"}</p>
+          <p className="num text-2xl font-semibold text-slate-900">{inr(e.amount)}</p>
+        </div>
+        <Badge>{modeLabel(e.mode)}</Badge>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+        <Info label="Date">{date(e.expenseDate)}</Info>
+        <Info label="Category">{e.category?.name}</Info>
+        <Info label="Paid To">{e.paidTo}</Info>
+        <Info label="Paid By">{modeLabel(e.mode)}</Info>
+        <Info label="Reference">{e.reference && <span className="font-mono">{e.reference}</span>}</Info>
+        <Info label="Van Campaign">
+          {e.vanTrip &&
+            (canOpenVan ? (
+              <Link href={`/van/${e.vanTrip.id}`} className="text-brand-700 hover:underline">
+                {e.vanTrip.tripNo}
+              </Link>
+            ) : (
+              e.vanTrip.tripNo
+            ))}
+        </Info>
+        <Info label="Entered By">{e.user?.name}</Info>
+        <Info label="Branch">{e.branch?.name}</Info>
+        <Info label="Entered On">{e.createdAt && dateTime(e.createdAt)}</Info>
+        <div className="sm:col-span-2">
+          <Info label="Notes">{e.notes && <span className="whitespace-pre-wrap font-normal">{e.notes}</span>}</Info>
+        </div>
+      </dl>
+    </Modal>
   );
 }
 

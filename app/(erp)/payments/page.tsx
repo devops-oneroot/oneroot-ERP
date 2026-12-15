@@ -7,12 +7,15 @@ import { useState } from "react";
 import { CASH_MODES, PartyPaymentForm, modeLabel } from "@/components/PartyPaymentForm";
 import { VendorPending } from "@/components/VendorPending";
 import {
+  Badge,
   Button,
   Card,
   DateInput,
   EmptyRow,
   ErrorBox,
+  Info,
   LoadingRow,
+  Modal,
   PageHeader,
   Pagination,
   Select,
@@ -26,7 +29,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { date, downloadCsv, inr, monthStart, n, today } from "@/lib/format";
+import { date, dateTime, downloadCsv, inr, monthStart, n, today } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 import type { Permission } from "@/lib/permissions";
 import type { Paged, Payment } from "@/lib/types";
@@ -56,6 +59,63 @@ function againstOf(p: Payment, can: Can) {
   return null;
 }
 
+/** Everything about one payment, opened by clicking its row */
+function PaymentDetails({ payment: p, can, onClose }: { payment: Payment; can: Can; onClose: () => void }) {
+  const party = partyOf(p, can);
+  const against = againstOf(p, can);
+  const isIn = p.direction === "IN";
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Payment ${p.paymentNo}`}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-4 py-3">
+        <div>
+          <p className="text-xs text-slate-500">{isIn ? "Received from customer" : "Paid to vendor"}</p>
+          <p className={`num text-2xl font-semibold ${isIn ? "text-brand-700" : "text-amber-700"}`}>{inr(p.amount)}</p>
+        </div>
+        <Badge tone={isIn ? "green" : "amber"}>{isIn ? "Received" : "Paid"}</Badge>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+        <Info label="Payment No.">{p.paymentNo}</Info>
+        <Info label="Date">{date(p.paymentDate)}</Info>
+        <Info label={isIn ? "Customer" : "Vendor"}>
+          {party.href ? (
+            <Link href={party.href} className="text-brand-700 hover:underline">
+              {party.name}
+            </Link>
+          ) : (
+            party.name
+          )}
+        </Info>
+        <Info label="Against">
+          {against?.href ? (
+            <Link href={against.href} className="text-brand-700 hover:underline">
+              {against.label}
+            </Link>
+          ) : (
+            (against?.label ?? "On account")
+          )}
+        </Info>
+        <Info label="Mode">{modeLabel(p.mode)}</Info>
+        <Info label="Reference">{p.reference && <span className="font-mono">{p.reference}</span>}</Info>
+        <Info label="Recorded By">{p.user?.name}</Info>
+        <Info label="Branch">{p.branch?.name}</Info>
+        <Info label="Entered On">{p.createdAt && dateTime(p.createdAt)}</Info>
+        <div className="sm:col-span-2">
+          <Info label="Notes">{p.notes && <span className="whitespace-pre-wrap font-normal">{p.notes}</span>}</Info>
+        </div>
+      </dl>
+    </Modal>
+  );
+}
+
 export default function PaymentsPage() {
   const { can } = useAuth();
   const toast = useToast();
@@ -70,6 +130,8 @@ export default function PaymentsPage() {
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  /** The row clicked: its details popup */
+  const [openPayment, setOpenPayment] = useState<Payment | null>(null);
   // Recording needs the permission plus the party list the form picks from
   const canReceive = can("payments.record") && can("customers.view");
   const canPayVendor = can("payments.vendor") && can("vendors.view");
@@ -204,12 +266,19 @@ export default function PaymentsPage() {
                   const party = partyOf(p, can);
                   const against = againstOf(p, can);
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50">
+                    <tr
+                      key={p.id}
+                      className="cursor-pointer hover:bg-slate-50"
+                      onClick={() => setOpenPayment(p)}
+                      onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && setOpenPayment(p)}
+                      tabIndex={0}
+                      title="View details"
+                    >
                       <Td className="font-medium text-slate-900">{p.paymentNo}</Td>
                       <Td className="whitespace-nowrap">{date(p.paymentDate)}</Td>
                       <Td>
                         {party.href ? (
-                          <Link href={party.href} className="hover:text-brand-700">
+                          <Link href={party.href} onClick={(e) => e.stopPropagation()} className="hover:text-brand-700">
                             {party.name}
                           </Link>
                         ) : (
@@ -218,7 +287,7 @@ export default function PaymentsPage() {
                       </Td>
                       <Td>
                         {against?.href ? (
-                          <Link href={against.href} className="text-brand-700 hover:underline">
+                          <Link href={against.href} onClick={(e) => e.stopPropagation()} className="text-brand-700 hover:underline">
                             {against.label}
                           </Link>
                         ) : against ? (
@@ -242,6 +311,8 @@ export default function PaymentsPage() {
         {data && <Pagination page={data.page} totalPages={data.totalPages} total={data.total} onPage={setPage} />}
       </Card>
       )}
+
+      {openPayment && <PaymentDetails payment={openPayment} can={can} onClose={() => setOpenPayment(null)} />}
 
       <PartyPaymentForm
         open={formOpen}
