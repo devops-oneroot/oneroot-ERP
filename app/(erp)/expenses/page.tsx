@@ -34,8 +34,9 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { date, dateTime, downloadCsv, inr, inr0, monthStart, n, today } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
-import { PAYMENT_MODES, modeLabel, type Expense, type ExpenseCategory, type Paged, type PaymentMode } from "@/lib/types";
+import { PAYMENT_MODES, modeLabel, type Expense, type ExpenseCategory, type Paged, type PaymentMode, type Vendor } from "@/lib/types";
 import { LazyCategoryManager } from "@/components/lazy";
+import { VendorPicker } from "@/components/pickers";
 
 const SERIES_1 = "#2a78d6";
 
@@ -57,13 +58,16 @@ function Expenses() {
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(today());
   const [categoryId, setCategoryId] = useState("");
+  /** Only this vendor's expenses (the vendor search needs expenses.create or a purchase / vendor permission) */
+  const [vendor, setVendor] = useState<Vendor | null>(null);
+  const canPickVendor = can("expenses.create", "vendors.view", "po.create", "invoices.view", "accounts.view");
   const [page, setPage] = useState(1);
   const [addOpen, setAddOpen] = useState(false);
   const [catsOpen, setCatsOpen] = useState(false);
   /** The row clicked: its details popup */
   const [openExpense, setOpenExpense] = useState<Expense | null>(null);
 
-  const filters = { from, to, categoryId };
+  const filters = { from, to, categoryId, vendorId: vendor?.id ?? "" };
   const { data: categories, reload: reloadCats } = useApi<ExpenseCategory[]>("/expense-categories");
   const { data, error, loading, reload } = useApi<Paged<Expense>>("/expenses", { ...filters, page, pageSize: 25 });
   const all = useApi<Paged<Expense>>("/expenses", { ...filters, pageSize: 500 });
@@ -100,8 +104,8 @@ function Expenses() {
     const rows = await api.get<Paged<Expense>>("/expenses", { ...filters, pageSize: 500 });
     downloadCsv(
       `expenses-${from}-to-${to}.csv`,
-      ["Date", "Category", "Amount", "Mode", "Paid To", "Reference", "Notes", "Entered By"],
-      rows.items.map((e) => [e.expenseDate.slice(0, 10), e.category?.name, n(e.amount), e.mode, e.paidTo, e.reference, e.notes, e.user?.name]),
+      ["Date", "Category", "Amount", "Mode", "Vendor", "Paid To", "Reference", "Notes", "Entered By"],
+      rows.items.map((e) => [e.expenseDate.slice(0, 10), e.category?.name, n(e.amount), e.mode, e.vendor?.name, e.paidTo, e.reference, e.notes, e.user?.name]),
     );
   }
 
@@ -143,6 +147,11 @@ function Expenses() {
                 </option>
               ))}
             </Select>
+            {canPickVendor && (
+              <div className="w-full sm:w-64">
+                <VendorPicker value={vendor} onChange={(v) => (setVendor(v), setPage(1))} placeholder="Filter by vendor…" />
+              </div>
+            )}
             <div className="flex-1" />
             {data && (
               <p className="text-sm text-slate-500">
@@ -160,7 +169,7 @@ function Expenses() {
                 <tr>
                   <Th>Date</Th>
                   <Th>Category</Th>
-                  <Th>Paid To</Th>
+                  <Th>Vendor / Paid To</Th>
                   <Th>Mode</Th>
                   <Th right>Amount</Th>
                   <Th />
@@ -194,7 +203,8 @@ function Expenses() {
                         {e.notes && <p className="max-w-72 truncate text-xs text-slate-500">{e.notes}</p>}
                       </Td>
                       <Td>
-                        {e.paidTo || "—"}
+                        {e.vendor ? <span className="font-medium text-slate-900">{e.vendor.name}</span> : e.paidTo || "—"}
+                        {e.vendor && e.paidTo && <p className="text-xs text-slate-500">{e.paidTo}</p>}
                         {e.reference && <p className="text-xs text-slate-500">Ref {e.reference}</p>}
                       </Td>
                       <Td>
@@ -327,6 +337,7 @@ function ExpenseDetails({
       <dl className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
         <Info label="Date">{date(e.expenseDate)}</Info>
         <Info label="Category">{e.category?.name}</Info>
+        <Info label="Vendor">{e.vendor && `${e.vendor.name} (${e.vendor.code})`}</Info>
         <Info label="Paid To">{e.paidTo}</Info>
         <Info label="Paid By">{modeLabel(e.mode)}</Info>
         <Info label="Reference">{e.reference && <span className="font-mono">{e.reference}</span>}</Info>
@@ -381,6 +392,7 @@ function AddExpenseForm({
   const [expenseDate, setExpenseDate] = useState(today());
   const [mode, setMode] = useState<PaymentMode>("CASH");
   const [paidTo, setPaidTo] = useState("");
+  const [vendor, setVendor] = useState<Vendor | null>(null);
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -397,6 +409,7 @@ function AddExpenseForm({
         expenseDate,
         mode,
         paidTo: paidTo.trim() || undefined,
+        vendorId: vendor?.id,
         reference: reference.trim() || undefined,
         notes: notes.trim() || undefined,
       });
@@ -453,6 +466,9 @@ function AddExpenseForm({
         </Field>
         <Field label="Paid To">
           <Input value={paidTo} onChange={(e) => setPaidTo(e.target.value)} placeholder="e.g. TNEB, landlord" />
+        </Field>
+        <Field label="Vendor" hint="Spent for this vendor's goods (campaign, banners, unloading…): counts in Reports → Vendor" className="sm:col-span-2">
+          <VendorPicker value={vendor} onChange={setVendor} placeholder="Optional · search vendor…" />
         </Field>
         <Field label="Reference" hint="Bill no., UPI txn id, cheque no.">
           <Input value={reference} onChange={(e) => setReference(e.target.value)} />

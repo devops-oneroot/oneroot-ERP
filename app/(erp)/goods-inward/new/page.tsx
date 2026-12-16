@@ -161,7 +161,8 @@ function check(item: PoItem, l: Line) {
     if (q < 0) return { msg: "Quantity can't be negative" };
     if (!(q > 0)) return { msg: "Enter the quantity", required: true };
     if (item.product.trackSerial && q !== 1) return { msg: "One unit per entry for serial-numbered items — add an entry for each" };
-    if (!i.batchNo.trim()) return { msg: `${item.product.trackSerial ? "Batch / serial no." : "Batch no."} is required`, required: true };
+    if (!i.batchNo.trim() && (!item.product.batchOptional || item.product.trackSerial))
+      return { msg: `${item.product.trackSerial ? "Batch / serial no." : "Batch no."} is required`, required: true };
     if (i.reason === "OTHER" && !i.remark.trim()) return { msg: "Say what was wrong", required: true };
     return null;
   });
@@ -171,8 +172,10 @@ function check(item: PoItem, l: Line) {
     errors.issue = { msg: "The same serial no. is marked not accepted twice" };
   else if (firstIssue >= 0) errors.issue = { msg: `Not accepted ${firstIssue + 1}: ${issueErrors[firstIssue]!.msg}`, required: issueErrors[firstIssue]!.required };
 
-  // Each batch row: the quantity, its batch number, Mfg date and a future expiry
+  // Each batch row: the quantity, its batch number, Mfg date and a future expiry.
+  // Farm Machinery: all three optional (a serial-numbered machine still needs its Batch / Serial No. — it is the serial)
   const serialTracked = !!item.product.trackSerial;
+  const optional = !!item.product.batchOptional;
   const numberName = serialTracked ? "Batch / serial no." : "Batch no.";
   const rejected = rejectedOf(l);
   const rowErrors = l.batches.map((b): { msg: string; required?: boolean } | null => {
@@ -184,10 +187,10 @@ function check(item: PoItem, l: Line) {
     if (used && serialTracked && q !== 1) return { msg: "Each Batch / Serial No. is one unit — enter 1" };
     // An empty row is ignored; typed details without a quantity are flagged, unless the goods were not accepted
     if (!used) return (b.batchNo.trim() || b.mfgDate || b.expiryDate) && !notAccepted ? { msg: "Enter its quantity", required: true } : null;
-    if (!b.batchNo.trim()) return { msg: `${numberName} is required`, required: true };
-    if (!b.mfgDate) return { msg: "Mfg date is required", required: true };
-    if (!b.expiryDate) return { msg: "Expiry date is required", required: true };
-    if (b.expiryDate <= today()) return { msg: "Expiry must be a future date — expired goods aren't taken into stock" };
+    if (!b.batchNo.trim() && (!optional || serialTracked)) return { msg: `${numberName} is required`, required: true };
+    if (!b.mfgDate && !optional) return { msg: "Mfg date is required", required: true };
+    if (!b.expiryDate && !optional) return { msg: "Expiry date is required", required: true };
+    if (b.expiryDate && b.expiryDate <= today()) return { msg: "Expiry must be a future date — expired goods aren't taken into stock" };
     if (b.mfgDate && b.mfgDate > today()) return { msg: "Mfg date can't be in the future" };
     if (b.mfgDate && b.expiryDate && b.expiryDate < b.mfgDate) return { msg: "Expiry is before the Mfg date" };
     return null;
@@ -572,6 +575,7 @@ function GrnForm({ po }: { po: PurchaseOrder }) {
                         {p.packSize && ` · ${p.packSize}`}
                         {p.trackBatch && " · batch tracked"}
                         {p.trackSerial && " · batch / serial no. per unit"}
+                        {p.batchOptional && (p.trackSerial ? " · Mfg / expiry optional" : " · batch, Mfg, expiry optional")}
                       </p>
                     </Td>
                     <Td right className="whitespace-nowrap pt-3">
@@ -608,6 +612,10 @@ function GrnForm({ po }: { po: PurchaseOrder }) {
                               </span>
                             ))}
                             {named.length > 2 && <span className="block text-xs text-brand-700">+ {named.length - 2} more batches</span>}
+                          </span>
+                        ) : p.batchOptional && c.passed > 0 ? (
+                          <span className="truncate text-slate-700">
+                            {qty(c.passed)} {p.unit} · no batch
                           </span>
                         ) : (
                           <span className="truncate text-slate-500">Add batch details</span>
@@ -853,6 +861,10 @@ function BatchesModal({
   // Serial-tracked products: one row per unit with a single Batch / Serial No. field
   const serialTracked = !!p.trackSerial;
   const numberLabel = serialTracked ? "Batch / Serial No." : "Batch No.";
+  // Farm Machinery: batch no. (unless it is the serial), Mfg and expiry are optional
+  const optional = !!p.batchOptional;
+  const star = (needed: boolean) => (needed ? " *" : " (optional)");
+  const numberNeeded = !optional || serialTracked;
   // Multiple batches: # · Batch No. · Mfg · Expiry
   const unitCols = "sm:grid-cols-[1.75rem_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]";
   const rows = line.batches;
@@ -919,7 +931,7 @@ function BatchesModal({
     return true;
   }
 
-  const complete = rows.filter((b) => b.batchNo.trim() && b.mfgDate && b.expiryDate).length;
+  const complete = rows.filter((b) => (b.batchNo.trim() || !numberNeeded) && ((b.mfgDate && b.expiryDate) || optional)).length;
 
   return (
     <Modal
@@ -985,7 +997,11 @@ function BatchesModal({
             )}
           </div>
           <div className="mb-1 mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-xs font-medium text-slate-600">Batches · each needs its {serialTracked ? "batch / serial no." : "batch no."}, Mfg and expiry date</span>
+            <span className="text-xs font-medium text-slate-600">
+              {optional
+                ? `Batches · ${serialTracked ? "each needs its batch / serial no.; " : ""}Mfg and expiry date are optional for farm machinery`
+                : `Batches · each needs its ${serialTracked ? "batch / serial no." : "batch no."}, Mfg and expiry date`}
+            </span>
             <span className="num text-xs text-slate-500">
               {complete} of {rows.length} complete
             </span>
@@ -993,9 +1009,12 @@ function BatchesModal({
           <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
             <div className={cx("hidden gap-2 text-[11px] font-medium uppercase tracking-wide text-slate-500 sm:grid", unitCols)}>
               <span />
-              <span>{numberLabel} *</span>
-              <span>Mfg Date *</span>
-              <span>Expiry Date *</span>
+              <span>
+                {numberLabel}
+                {star(numberNeeded)}
+              </span>
+              <span>Mfg Date{star(!optional)}</span>
+              <span>Expiry Date{star(!optional)}</span>
             </div>
             {rows.map((b, i) => {
               const msg = errorOf(i);
@@ -1054,9 +1073,9 @@ function BatchesModal({
                 <tr className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-500">
                   <th className="w-8 px-3 py-2 font-medium">#</th>
                   <th className="w-32 px-3 py-2 text-right font-medium">Qty ({p.unit})</th>
-                  <th className="min-w-52 px-3 py-2 font-medium">Batch No. *</th>
-                  <th className="px-3 py-2 font-medium">Mfg Date *</th>
-                  <th className="px-3 py-2 font-medium">Expiry Date *</th>
+                  <th className="min-w-52 px-3 py-2 font-medium">Batch No.{star(numberNeeded)}</th>
+                  <th className="px-3 py-2 font-medium">Mfg Date{star(!optional)}</th>
+                  <th className="px-3 py-2 font-medium">Expiry Date{star(!optional)}</th>
                   <th className="w-10 px-3 py-2" />
                 </tr>
               </thead>

@@ -35,7 +35,8 @@ import { useAuth } from "@/lib/auth";
 import { useBranch } from "@/lib/branch";
 import { date, downloadCsv, inr, inr0, monthStart, n, today } from "@/lib/format";
 import { useApi, useDebounced } from "@/lib/hooks";
-import { modeLabel, type ExpenseCategory, type Paged, type PaymentMode, type PettyCashEntry, type PettyCashSummary } from "@/lib/types";
+import { modeLabel, type ExpenseCategory, type Paged, type PaymentMode, type PettyCashEntry, type PettyCashSummary, type Vendor } from "@/lib/types";
+import { VendorPicker } from "@/components/pickers";
 
 type PettyPage = Paged<PettyCashEntry> & { summary: PettyCashSummary };
 
@@ -115,12 +116,13 @@ function PettyCash() {
       const rows = await api.get<PettyPage>("/petty-cash", { ...filters, pageSize: 500 });
       downloadCsv(
         `petty-cash-${from}-to-${to}.csv`,
-        ["Voucher No", "Date", "Type", "Category / Source", "Paid To", "Bill No", "In", "Out", "Notes", "Branch", "Entered By"],
+        ["Voucher No", "Date", "Type", "Category / Source", "Vendor", "Paid To", "Bill No", "In", "Out", "Notes", "Branch", "Entered By"],
         rows.items.map((e) => [
           e.voucherNo,
           e.entryDate.slice(0, 10),
           e.type === "TOP_UP" ? "Top-up" : "Spend",
           e.type === "TOP_UP" ? (e.sourceMode ? modeLabel(e.sourceMode) : "") : e.category?.name,
+          e.vendor?.name,
           e.paidTo,
           e.billNo,
           e.type === "TOP_UP" ? n(e.amount) : "",
@@ -295,7 +297,8 @@ function PettyCash() {
                           {e.notes && <p className="max-w-64 truncate text-xs text-slate-500">{e.notes}</p>}
                         </Td>
                         <Td>
-                          {e.paidTo || "—"}
+                          {e.vendor ? <span className="font-medium text-slate-900">{e.vendor.name}</span> : e.paidTo || "—"}
+                          {e.vendor && e.paidTo && <p className="text-xs text-slate-500">{e.paidTo}</p>}
                           {e.billNo && <p className="text-xs text-slate-500">Bill {e.billNo}</p>}
                         </Td>
                         <Td right className={topUp ? "font-medium text-brand-700" : "text-slate-300"}>
@@ -462,6 +465,7 @@ function SpendForm({ balance, categories, onClose, onSaved }: { balance: number;
   const [categoryId, setCategoryId] = useState("");
   const [entryDate, setEntryDate] = useState(today());
   const [paidTo, setPaidTo] = useState("");
+  const [vendor, setVendor] = useState<Vendor | null>(null);
   const [billNo, setBillNo] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -479,6 +483,7 @@ function SpendForm({ balance, categories, onClose, onSaved }: { balance: number;
         categoryId,
         entryDate,
         paidTo: paidTo.trim() || undefined,
+        vendorId: vendor?.id,
         billNo: billNo.trim() || undefined,
         notes: notes.trim() || undefined,
       });
@@ -538,6 +543,9 @@ function SpendForm({ balance, categories, onClose, onSaved }: { balance: number;
         </Field>
         <Field label="Paid To">
           <Input value={paidTo} onChange={(e) => setPaidTo(e.target.value)} placeholder="e.g. Tea stall, courier" />
+        </Field>
+        <Field label="Vendor" hint="Spent for this vendor's goods (e.g. unloading): counts in Reports → Vendor" className="sm:col-span-2">
+          <VendorPicker value={vendor} onChange={setVendor} placeholder="Optional · search vendor…" />
         </Field>
         <Field label="Bill / Receipt No." className="sm:col-span-2">
           <Input value={billNo} onChange={(e) => setBillNo(e.target.value)} />

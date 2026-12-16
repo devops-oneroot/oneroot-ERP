@@ -9,6 +9,7 @@ import { WeightedAvgPriceReport } from "@/components/reports/PriceReports";
 import { PurchaseByMonthReport, PurchaseByProductReport, PurchaseByVendorReport } from "@/components/reports/PurchaseReports";
 import { ProductSalesReport, PurchaseRegisterReport, SalesRegisterReport } from "@/components/reports/RegisterReports";
 import { RangeBar, defaultRange, type Range } from "@/components/reports/ReportKit";
+import { VendorPerformanceReport } from "@/components/reports/VendorReports";
 import { PageHeader, Tabs, cx } from "@/components/ui";
 
 /** Each report sits under one group tab; the first of a group is what opening the group shows */
@@ -29,6 +30,7 @@ const TABS = [
   { value: "purchases", label: "Purchase Register", group: "grn" },
   { value: "stock", label: "Stock Valuation", group: "stock" },
   { value: "wap", label: "Weighted Average Price", group: "stock" },
+  { value: "vendor", label: "Vendor Performance", group: "vendor" },
 ] as const;
 
 const GROUPS = [
@@ -37,6 +39,7 @@ const GROUPS = [
   { value: "po", label: "PO" },
   { value: "grn", label: "GRN" },
   { value: "stock", label: "Stock" },
+  { value: "vendor", label: "Vendor" },
 ] as const;
 
 type Tab = (typeof TABS)[number]["value"];
@@ -59,8 +62,10 @@ function Reports() {
   const inGroup = TABS.filter((t) => t.group === group);
   const [range, setRange] = useState<Range>(defaultRange);
 
-  // Keep the tab in the URL so a report can be bookmarked or reopened after printing
+  // Keep the tab (and the vendor opened) in the URL so a report can be bookmarked or reopened after printing
   const setTab = (t: Tab) => router.replace(`/reports?tab=${t}`, { scroll: false });
+  const vendor = params.get("vendor") ?? "";
+  const setVendor = (v: string) => router.replace(`/reports?tab=vendor${v ? `&vendor=${encodeURIComponent(v)}` : ""}`, { scroll: false });
   const rangeBar = <RangeBar value={range} onChange={setRange} />;
 
   return (
@@ -101,6 +106,7 @@ function Reports() {
       {tab === "wap" && <WeightedAvgPriceReport range={range} rangeBar={rangeBar} />}
       {tab === "outstanding" && <OutstandingReport />}
       {tab === "daybook" && <DayBookReport />}
+      {tab === "vendor" && <VendorPerformanceReport range={range} rangeBar={rangeBar} vendor={vendor} onVendor={setVendor} />}
     </>
   );
 }

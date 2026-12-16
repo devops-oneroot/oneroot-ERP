@@ -1008,7 +1008,19 @@ export interface PoItem {
   damagedQty: Dec;
   expiredQty: Dec;
   pendingQty?: number;
-  product: { name: string; sku: string; unit: string; hsnCode?: string | null; trackBatch: boolean; trackSerial?: boolean; location?: string | null; packSize?: string | null; barcode?: string | null };
+  product: {
+    name: string;
+    sku: string;
+    unit: string;
+    hsnCode?: string | null;
+    trackBatch: boolean;
+    trackSerial?: boolean;
+    location?: string | null;
+    packSize?: string | null;
+    barcode?: string | null;
+    /** Farm Machinery: batch no., Mfg and expiry are optional at goods inward (a serial-numbered machine still needs its serial) */
+    batchOptional?: boolean;
+  };
 }
 
 export interface PoHistory {
@@ -1442,6 +1454,13 @@ export interface ExpenseCategory {
   name: string;
 }
 
+/** A vendor as shown on an expense: enough to name and link it */
+export interface VendorRef {
+  id: string;
+  code: string;
+  name: string;
+}
+
 export interface Expense {
   id: string;
   categoryId: string;
@@ -1454,6 +1473,9 @@ export interface Expense {
   notes?: string | null;
   user?: { name: string } | null;
   branch?: { name: string } | null;
+  /** Vendor whose goods this was spent for (vendor-wise profit report) */
+  vendorId?: string | null;
+  vendor?: VendorRef | null;
   /** Spent on this van campaign */
   vanTrip?: { id: string; tripNo: string } | null;
   createdAt?: string;
@@ -1877,6 +1899,9 @@ export interface PettyCashEntry {
   category?: { id: string; name: string } | null;
   paidTo?: string | null;
   billNo?: string | null;
+  /** Spend made for this vendor's goods (vendor-wise profit report) */
+  vendorId?: string | null;
+  vendor?: VendorRef | null;
   notes?: string | null;
   user?: { name: string } | null;
   createdAt: string;

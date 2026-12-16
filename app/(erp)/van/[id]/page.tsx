@@ -32,7 +32,8 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { date, dateTime, inr, n, qty, round2, today } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
-import { PAYMENT_MODES, modeLabel, type ExpenseCategory, type PaymentMode, type VanTripDetail } from "@/lib/types";
+import { PAYMENT_MODES, modeLabel, type ExpenseCategory, type PaymentMode, type VanTripDetail, type Vendor } from "@/lib/types";
+import { VendorPicker } from "@/components/pickers";
 
 type Item = VanTripDetail["items"][number];
 
@@ -184,7 +185,7 @@ export default function VanCampaignPage() {
                     <Td className="whitespace-nowrap text-xs">{date(e.expenseDate)}</Td>
                     <Td className="text-xs">
                       <span className="font-medium text-slate-800">{e.category?.name}</span>
-                      <span className="block text-slate-500">{[e.paidTo, modeLabel(e.mode), e.reference].filter(Boolean).join(" · ")}</span>
+                      <span className="block text-slate-500">{[e.vendor?.name, e.paidTo, modeLabel(e.mode), e.reference].filter(Boolean).join(" · ")}</span>
                     </Td>
                     <Td right className="font-medium">{inr(e.amount)}</Td>
                     {canAct && (
@@ -458,6 +459,7 @@ function ExpenseModal({ tripId, onClose, onSaved }: { tripId: string; onClose: (
   const [expenseDate, setExpenseDate] = useState(today());
   const [mode, setMode] = useState<PaymentMode>("CASH");
   const [paidTo, setPaidTo] = useState("");
+  const [vendor, setVendor] = useState<Vendor | null>(null);
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -473,6 +475,7 @@ function ExpenseModal({ tripId, onClose, onSaved }: { tripId: string; onClose: (
         expenseDate,
         mode,
         paidTo: paidTo.trim() || undefined,
+        vendorId: vendor?.id,
         reference: reference.trim() || undefined,
         notes: notes.trim() || undefined,
       });
@@ -531,6 +534,9 @@ function ExpenseModal({ tripId, onClose, onSaved }: { tripId: string; onClose: (
         </Field>
         <Field label="Paid To">
           <Input value={paidTo} onChange={(e) => setPaidTo(e.target.value)} placeholder="e.g. HP petrol bunk, driver" />
+        </Field>
+        <Field label="Vendor" hint="Whose products this campaign promoted: counts in Reports → Vendor" className="sm:col-span-2">
+          <VendorPicker value={vendor} onChange={setVendor} placeholder="Optional · search vendor…" />
         </Field>
         <Field label="Bill / Ref No." className="sm:col-span-2">
           <Input value={reference} onChange={(e) => setReference(e.target.value)} />
