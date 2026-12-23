@@ -1,10 +1,16 @@
 "use client";
 
-import { amountInWords, date, inr, n, qty } from "@/lib/format";
+import { amountInWords, date, inr, n, qty, round2 } from "@/lib/format";
 import type { Sale, StoreSettings } from "@/lib/types";
 import { modeLabel } from "@/lib/types";
 import { letterhead } from "@/lib/letterhead";
-import { PrintHeader, SystemGeneratedNote, cx } from "./ui";
+import { PrintHeader, cx } from "./ui";
+
+/** 1,23,456.50: table figures print without the ₹ sign, only the Total carries it */
+const amtFmt = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const amt = (v: number) => amtFmt.format(v);
+/** 2.5% / 9% */
+const pct = (v: number) => `${round2(v)}%`;
 
 /** Printable GST tax invoice. Render inside a `.print-area` container. */
 export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSettings | null }) {
@@ -13,6 +19,7 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
   const paid = n(sale.paidAmount);
   const balance = Math.max(0, total - paid);
   const cancelled = sale.status === "CANCELLED";
+  const inter = sale.isInterState;
   const c = sale.customer;
   const licences = [
     settings?.fertilizerLicenseNo && `Fert. Lic: ${settings.fertilizerLicenseNo}`,
@@ -20,21 +27,42 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
     settings?.seedLicenseNo && `Seed Lic: ${settings.seedLicenseNo}`,
   ].filter(Boolean);
   const billAddress = c ? [c.village, c.address, c.city, c.state, c.pincode].filter(Boolean).join(", ") : "";
-  const totalQty = items.reduce((s, i) => s + n(i.quantity), 0);
-  const grossBeforeDiscount = items.reduce((s, i) => s + n(i.quantity) * n(i.rate), 0);
+  const showDisc = items.some((i) => n(i.discountPct) > 0);
 
-  // Tax summary grouped by GST rate
-  const byRate = new Map<number, { taxable: number; tax: number }>();
-  for (const i of items) {
-    const r = n(i.gstRate);
-    const cur = byRate.get(r) ?? { taxable: 0, tax: 0 };
-    cur.taxable += n(i.taxableAmount);
-    cur.tax += n(i.taxAmount);
-    byRate.set(r, cur);
+  // Lines as printed: rate before GST, Amount = taxable value, tax split into CGST / SGST (or IGST)
+  const lines = items.map((i) => {
+    const g = n(i.gstRate);
+    const tax = n(i.taxAmount);
+    const cgst = round2(tax / 2);
+    return { i, g, rate: round2(n(i.rate) / (1 + g / 100)), taxable: n(i.taxableAmount), tax, cgst, sgst: round2(tax - cgst) };
+  });
+
+  // Tax by GST rate for the totals block; any paise left over from rounding goes to the largest rate,
+  // so the lines add up to the bill's own CGST / SGST / IGST
+  const byRate = new Map<number, { taxable: number; cgst: number; sgst: number; igst: number }>();
+  for (const l of lines) {
+    const cur = byRate.get(l.g) ?? { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+    cur.taxable += l.taxable;
+    cur.cgst += l.cgst;
+    cur.sgst += l.sgst;
+    cur.igst += l.tax;
+    byRate.set(l.g, cur);
   }
   const rates = [...byRate.entries()].sort((a, b) => a[0] - b[0]);
+  if (rates.length) {
+    const big = rates.reduce((a, b) => (b[1].taxable > a[1].taxable ? b : a))[1];
+    const sum = (k: "cgst" | "sgst" | "igst") => rates.reduce((s, [, v]) => s + v[k], 0);
+    big.cgst += n(sale.cgst) - sum("cgst");
+    big.sgst += n(sale.sgst) - sum("sgst");
+    big.igst += n(sale.igst) - sum("igst");
+  }
+  const roundOff = n(sale.roundOff);
   // Head office, warehouse and the mall: every address prints, the billing branch marked
   const addresses = letterhead(settings);
+  const notes = [sale.notes, settings?.invoiceFooter].filter(Boolean).join("\n");
+
+  const th = "border border-slate-400 px-1.5 py-1 font-semibold";
+  const td = "border-x border-slate-400 px-1.5 py-1.5 align-top";
 
   return (
     <div className="relative bg-surface text-[13px] leading-snug text-slate-900">
@@ -82,7 +110,7 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
       )}
 
       {/* Bill-to and invoice meta */}
-      <div className="grid grid-cols-2 gap-4 border-b border-slate-300 py-3">
+      <div className="grid grid-cols-2 gap-4 py-3">
         <div>
           <p className="text-[11px] font-semibold uppercase text-slate-500">Bill To</p>
           <p className="font-semibold">{c?.name ?? sale.customerName ?? "Cash customer"}</p>
@@ -119,156 +147,139 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
         </div>
       </div>
 
-      {/* Items */}
-      <table className="mt-3 w-full border-collapse text-[12px]">
-        <thead>
-          <tr className="border-y border-slate-800 text-left text-[11px] uppercase">
-            <th className="py-1.5 pr-1">Sl</th>
-            <th className="py-1.5 pr-1">Product</th>
-            <th className="py-1.5 pr-1">HSN</th>
-            <th className="py-1.5 pr-1">Batch</th>
-            <th className="py-1.5 pr-1 text-right">Qty</th>
-            <th className="py-1.5 pr-1 text-right">Rate</th>
-            <th className="py-1.5 pr-1 text-right">Disc%</th>
-            <th className="py-1.5 pr-1 text-right">Taxable</th>
-            <th className="py-1.5 pr-1 text-right">GST%</th>
-            <th className="py-1.5 text-right">Amount</th>
+      {/* Items: full grid, tax split per line */}
+      <table className="w-full border-collapse border border-slate-400 text-[11.5px]">
+        <thead className="bg-slate-100 text-[11px]">
+          <tr>
+            <th rowSpan={2} className={cx(th, "w-6 text-center")}>#</th>
+            <th rowSpan={2} className={cx(th, "text-left")}>Item &amp; Description</th>
+            <th rowSpan={2} className={cx(th, "text-center")}>HSN<br />/SAC</th>
+            <th rowSpan={2} className={cx(th, "text-right")}>Qty</th>
+            <th rowSpan={2} className={cx(th, "text-right")}>Rate</th>
+            {showDisc && <th rowSpan={2} className={cx(th, "text-right")}>Disc%</th>}
+            {inter ? (
+              <th colSpan={2} className={cx(th, "text-center")}>IGST</th>
+            ) : (
+              <>
+                <th colSpan={2} className={cx(th, "text-center")}>CGST</th>
+                <th colSpan={2} className={cx(th, "text-center")}>SGST</th>
+              </>
+            )}
+            <th rowSpan={2} className={cx(th, "text-right")}>Amount</th>
+          </tr>
+          <tr>
+            {(inter ? [0] : [0, 1]).map((k) => (
+              <TaxHeads key={k} th={th} />
+            ))}
           </tr>
         </thead>
         <tbody>
-          {items.map((i, idx) => (
-            <tr key={i.id} className="border-b border-slate-200 align-top">
-              <td className="py-1.5 pr-1">{idx + 1}</td>
-              <td className="py-1.5 pr-1">
+          {lines.map(({ i, g, rate, taxable, tax, cgst, sgst }, idx) => (
+            <tr key={i.id} className="border-b border-slate-300">
+              <td className={cx(td, "text-center")}>{idx + 1}</td>
+              <td className={td}>
                 <p className="font-medium">{i.productName}</p>
                 {(i.product?.technicalName || i.product?.packSize) && (
-                  <p className="text-[11px] text-slate-500">
-                    {[i.product?.technicalName, i.product?.packSize].filter(Boolean).join(" · ")}
-                  </p>
+                  <p className="text-[10.5px] text-slate-500">{[i.product?.technicalName, i.product?.packSize].filter(Boolean).join(" · ")}</p>
                 )}
-                {i.serials && i.serials.length > 0 && <p className="font-mono text-[11px] text-slate-500">S/N {i.serials.map((s) => s.serialNo).join(", ")}</p>}
+                {i.batchNo && <p className="text-[10.5px] text-slate-500">Batch: {i.batchNo}</p>}
+                {i.serials && i.serials.length > 0 && <p className="font-mono text-[10.5px] text-slate-500">S/N {i.serials.map((s) => s.serialNo).join(", ")}</p>}
                 {i.isFree ? (
-                  <p className="text-[11px] text-slate-500">Free under scheme{i.scheme ? ` · ${i.scheme.name}` : ""}</p>
+                  <p className="text-[10.5px] text-slate-500">Free under scheme{i.scheme ? ` · ${i.scheme.name}` : ""}</p>
                 ) : (
-                  i.scheme && <p className="text-[11px] text-slate-500">Scheme · {i.scheme.name}</p>
+                  i.scheme && <p className="text-[10.5px] text-slate-500">Scheme · {i.scheme.name}</p>
                 )}
-                {n(i.returnedQty) > 0 && <p className="text-[11px] text-amber-700">Returned: {qty(i.returnedQty)}</p>}
+                {n(i.returnedQty) > 0 && <p className="text-[10.5px] text-amber-700">Returned: {qty(i.returnedQty)}</p>}
               </td>
-              <td className="py-1.5 pr-1">{i.hsnCode || "—"}</td>
-              <td className="py-1.5 pr-1">{i.batchNo || "—"}</td>
-              <td className="num py-1.5 pr-1 text-right whitespace-nowrap">
-                {qty(i.quantity)} {i.unit}
+              <td className={cx(td, "text-center")}>{i.hsnCode || "—"}</td>
+              <td className={cx(td, "num text-right")}>
+                {n(i.quantity).toFixed(2)}
+                <br />
+                <span className="text-[10.5px] text-slate-500">{i.unit}</span>
               </td>
-              <td className="num py-1.5 pr-1 text-right">{inr(i.rate)}</td>
-              <td className="num py-1.5 pr-1 text-right">{n(i.discountPct) ? n(i.discountPct).toFixed(2) : "—"}</td>
-              <td className="num py-1.5 pr-1 text-right">{inr(i.taxableAmount)}</td>
-              <td className="num py-1.5 pr-1 text-right">{n(i.gstRate)}%</td>
-              <td className="num py-1.5 text-right font-medium">{inr(i.amount)}</td>
+              <td className={cx(td, "num text-right")}>{amt(rate)}</td>
+              {showDisc && <td className={cx(td, "num text-right")}>{n(i.discountPct) ? n(i.discountPct).toFixed(2) : "—"}</td>}
+              {inter ? (
+                <>
+                  <td className={cx(td, "num text-right")}>{pct(g)}</td>
+                  <td className={cx(td, "num text-right")}>{amt(tax)}</td>
+                </>
+              ) : (
+                <>
+                  <td className={cx(td, "num text-right")}>{pct(g / 2)}</td>
+                  <td className={cx(td, "num text-right")}>{amt(cgst)}</td>
+                  <td className={cx(td, "num text-right")}>{pct(g / 2)}</td>
+                  <td className={cx(td, "num text-right")}>{amt(sgst)}</td>
+                </>
+              )}
+              <td className={cx(td, "num text-right")}>{amt(taxable)}</td>
             </tr>
           ))}
         </tbody>
-        <tfoot>
-          <tr className="border-b border-slate-800 font-semibold">
-            <td className="py-1.5" colSpan={4}>
-              Total ({items.length} item{items.length === 1 ? "" : "s"})
-            </td>
-            <td className="num py-1.5 pr-1 text-right">{qty(totalQty)}</td>
-            <td colSpan={2} />
-            <td className="num py-1.5 pr-1 text-right">{inr(sale.subtotal)}</td>
-            <td />
-            <td className="num py-1.5 text-right">{inr(items.reduce((s, i) => s + n(i.amount), 0))}</td>
-          </tr>
-        </tfoot>
       </table>
 
-      {/* Tax summary + totals */}
-      <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-[1fr_260px] print:grid-cols-[1fr_260px]">
-        <div>
-          <table className="w-full border-collapse text-[11px]">
-            <thead>
-              <tr className="border-b border-slate-400 text-left uppercase text-slate-500">
-                <th className="py-1">GST %</th>
-                <th className="py-1 text-right">Taxable</th>
-                {sale.isInterState ? (
-                  <th className="py-1 text-right">IGST</th>
-                ) : (
-                  <>
-                    <th className="py-1 text-right">CGST</th>
-                    <th className="py-1 text-right">SGST</th>
-                  </>
-                )}
-                <th className="py-1 text-right">Total tax</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rates.map(([r, v]) => (
-                <tr key={r} className="border-b border-slate-100">
-                  <td className="py-1">{r}%</td>
-                  <td className="num py-1 text-right">{inr(v.taxable)}</td>
-                  {sale.isInterState ? (
-                    <td className="num py-1 text-right">{inr(v.tax)}</td>
-                  ) : (
-                    <>
-                      <td className="num py-1 text-right">{inr(v.tax / 2)}</td>
-                      <td className="num py-1 text-right">{inr(v.tax / 2)}</td>
-                    </>
-                  )}
-                  <td className="num py-1 text-right">{inr(v.tax)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="mt-3 text-xs">
-            <span className="text-slate-500">Amount in words: </span>
-            <span className="font-semibold">{amountInWords(total)}</span>
-          </p>
-          {sale.notes && (
-            <p className="mt-1 text-xs">
-              <span className="text-slate-500">Notes: </span>
-              {sale.notes}
-            </p>
+      {/* Amount in words + notes | totals, then the signature */}
+      <div className="grid grid-cols-[1fr_300px] border-x border-b border-slate-400">
+        <div className="space-y-3 border-r border-slate-400 p-2 text-[12px]">
+          <div>
+            <p className="text-slate-600">Total In Words</p>
+            <p className="font-semibold italic">{amountInWords(total)}</p>
+          </div>
+          {notes && (
+            <div>
+              <p className="text-slate-600">Notes</p>
+              <p className="whitespace-pre-line">{notes}</p>
+            </div>
           )}
         </div>
-
-        <dl className="space-y-1 text-[12px]">
-          <Row label="Gross (Incl. GST)" value={inr(grossBeforeDiscount)} />
-          {n(sale.discount) > 0 && <Row label="Discount" value={`− ${inr(sale.discount)}`} />}
-          <Row label="Taxable Value" value={inr(sale.subtotal)} />
-          {sale.isInterState ? (
-            <Row label="IGST" value={inr(sale.igst)} />
-          ) : (
-            <>
-              <Row label="CGST" value={inr(sale.cgst)} />
-              <Row label="SGST" value={inr(sale.sgst)} />
-            </>
+        <dl className="text-[12px]">
+          <Row label="Sub Total" value={amt(n(sale.subtotal))} />
+          {rates.map(([r, v]) =>
+            inter ? (
+              <Row key={r} label={`IGST${round2(r)} (${pct(r)})`} value={amt(v.igst)} />
+            ) : (
+              <div key={r}>
+                <Row label={`CGST${round2(r / 2)} (${pct(r / 2)})`} value={amt(v.cgst)} />
+                <Row label={`SGST${round2(r / 2)} (${pct(r / 2)})`} value={amt(v.sgst)} />
+              </div>
+            ),
           )}
-          {n(sale.roundOff) !== 0 && <Row label="Round Off" value={`${n(sale.roundOff) > 0 ? "+" : "−"} ${inr(Math.abs(n(sale.roundOff)))}`} />}
-          <div className="flex justify-between border-y-2 border-slate-800 py-1.5 text-base font-bold">
-            <dt>Grand Total</dt>
+          {roundOff !== 0 && <Row label="Round Off" value={`${roundOff > 0 ? "+" : "−"} ${amt(Math.abs(roundOff))}`} />}
+          <div className="flex justify-between border-t border-slate-400 px-2 py-1.5 text-[13px] font-bold">
+            <dt>Total</dt>
             <dd className="num">{inr(total)}</dd>
           </div>
-          {!cancelled && (
+          {!cancelled && balance > 0 && (
             <>
-              <Row label="Paid" value={inr(paid)} />
-              <Row label="Balance Due" value={inr(balance)} strong={balance > 0} />
+              <Row label="Paid" value={amt(paid)} />
+              <Row label="Balance Due" value={inr(balance)} strong />
             </>
           )}
         </dl>
+        <div className="border-r border-t border-slate-400 p-2 text-[10.5px] text-slate-600">
+          Goods once sold will be taken back only as per store policy. Subject to Bangalore jurisdiction.
+        </div>
+        <div className="flex h-24 flex-col justify-between border-t border-slate-400 p-2 text-center text-[11px]">
+          <p className="font-semibold">For {settings?.storeName ?? "the store"}</p>
+          <p className="text-slate-600">Authorized Signature</p>
+        </div>
       </div>
-
-      {/* Footer */}
-      <footer className="mt-8 border-t border-slate-300 pt-3 text-[11px] text-slate-600">
-        {settings?.invoiceFooter && <p className="whitespace-pre-line">{settings.invoiceFooter}</p>}
-        <p className="mt-1">Goods once sold will be taken back only as per store policy. Subject to Bangalore jurisdiction.</p>
-        <SystemGeneratedNote doc="invoice" className="mt-2.5" />
-      </footer>
     </div>
+  );
+}
+
+function TaxHeads({ th }: { th: string }) {
+  return (
+    <>
+      <th className={cx(th, "text-right")}>%</th>
+      <th className={cx(th, "text-right")}>Amt</th>
+    </>
   );
 }
 
 function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
   return (
-    <div className="flex justify-between">
+    <div className="flex justify-between px-2 py-0.5">
       <dt className="text-slate-600">{label}</dt>
       <dd className={strong ? "num font-semibold text-red-700" : "num"}>{value}</dd>
     </div>
