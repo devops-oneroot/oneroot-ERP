@@ -181,11 +181,11 @@ function CounterForm({ value, branches, onClose, onSaved }: { value: Terminal | 
             ))}
           </Select>
         </Field>
-        <p className="pt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Pine Labs terminal (optional)</p>
-        <Field label="Merchant Store POS Code">
+        <p className="pt-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Pine Labs terminal (optional — leave blank to use the one in the server .env)</p>
+        <Field label="Pine Labs Client ID">
           <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="From Pine Labs" maxLength={40} />
         </Field>
-        <Field label="Terminal IMEI">
+        <Field label="Device Serial No.">
           <Input value={imei} onChange={(e) => setImei(e.target.value)} placeholder="From Pine Labs" maxLength={40} />
         </Field>
       </form>
