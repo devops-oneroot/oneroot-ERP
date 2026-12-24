@@ -61,8 +61,8 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
   const addresses = letterhead(settings);
   const notes = [sale.notes, settings?.invoiceFooter].filter(Boolean).join("\n");
 
-  const th = "border border-slate-400 px-1.5 py-1 font-semibold";
-  const td = "border-x border-slate-400 px-1.5 py-1.5 align-top";
+  const th = "px-1.5 py-1 font-semibold";
+  const td = "px-1.5 py-1.5 align-top";
 
   return (
     <div className="relative bg-surface text-[13px] leading-snug text-slate-900">
@@ -110,7 +110,7 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
       )}
 
       {/* Bill-to and invoice meta */}
-      <div className="grid grid-cols-2 gap-4 py-3">
+      <div className="grid grid-cols-2 gap-4 border-b border-slate-300 py-3">
         <div>
           <p className="text-[11px] font-semibold uppercase text-slate-500">Bill To</p>
           <p className="font-semibold">{c?.name ?? sale.customerName ?? "Cash customer"}</p>
@@ -147,9 +147,9 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
         </div>
       </div>
 
-      {/* Items: full grid, tax split per line */}
-      <table className="w-full border-collapse border border-slate-400 text-[11.5px]">
-        <thead className="bg-slate-100 text-[11px]">
+      {/* Items: horizontal rules only (heading, between rows, closing line), tax split per line */}
+      <table className="mt-3 w-full border-collapse text-[11.5px]">
+        <thead className="border-y border-slate-800 bg-slate-100 text-[11px]">
           <tr>
             <th rowSpan={2} className={cx(th, "w-6 text-center")}>#</th>
             <th rowSpan={2} className={cx(th, "text-left")}>Item &amp; Description</th>
@@ -175,7 +175,7 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
         </thead>
         <tbody>
           {lines.map(({ i, g, rate, taxable, tax, cgst, sgst }, idx) => (
-            <tr key={i.id} className="border-b border-slate-300">
+            <tr key={i.id} className="border-b border-slate-200 last:border-slate-800">
               <td className={cx(td, "text-center")}>{idx + 1}</td>
               <td className={td}>
                 <p className="font-medium">{i.productName}</p>
@@ -219,8 +219,8 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
       </table>
 
       {/* Amount in words + notes | totals, then the signature */}
-      <div className="grid grid-cols-[1fr_300px] border-x border-b border-slate-400">
-        <div className="space-y-3 border-r border-slate-400 p-2 text-[12px]">
+      <div className="grid grid-cols-[1fr_300px]">
+        <div className="space-y-3 p-2 text-[12px]">
           <div>
             <p className="text-slate-600">Total In Words</p>
             <p className="font-semibold italic">{amountInWords(total)}</p>
@@ -256,10 +256,10 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
             </>
           )}
         </dl>
-        <div className="border-r border-t border-slate-400 p-2 text-[10.5px] text-slate-600">
+        <div className="p-2 text-[10.5px] text-slate-600">
           Goods once sold will be taken back only as per store policy. Subject to Bangalore jurisdiction.
         </div>
-        <div className="flex h-24 flex-col justify-between border-t border-slate-400 p-2 text-center text-[11px]">
+        <div className="flex h-24 flex-col justify-between p-2 text-center text-[11px]">
           <p className="font-semibold">For {settings?.storeName ?? "the store"}</p>
           <p className="text-slate-600">Authorized Signature</p>
         </div>
