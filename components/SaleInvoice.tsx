@@ -218,7 +218,7 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
         </tbody>
       </table>
 
-      {/* Amount in words + notes | totals, then the signature */}
+      {/* Amount in words + notes | totals, then the footer notes */}
       <div className="grid grid-cols-[1fr_300px]">
         <div className="space-y-3 p-2 text-[12px]">
           <div>
@@ -256,13 +256,10 @@ export function SaleInvoice({ sale, settings }: { sale: Sale; settings: StoreSet
             </>
           )}
         </dl>
-        <div className="p-2 text-[10.5px] text-slate-600">
-          Goods once sold will be taken back only as per store policy. Subject to Bangalore jurisdiction.
-        </div>
-        <div className="flex h-24 flex-col justify-between p-2 text-center text-[11px]">
-          <p className="font-semibold">For {settings?.storeName ?? "the store"}</p>
-          <p className="text-slate-600">Authorized Signature</p>
-        </div>
+        <ul className="col-span-2 list-disc space-y-0.5 p-2 pl-6 text-[10.5px] text-slate-600">
+          <li>Goods once sold will be taken back only as per store policy subject to bangalore jurisdiction.</li>
+          <li>This is a computer-generated bill and does not require a signature.</li>
+        </ul>
       </div>
     </div>
   );
