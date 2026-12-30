@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
-import { Card, EmptyRow, StatusBadge, Table, Td, Th, cx } from "@/components/ui";
+import { useMemo, useState, type ReactNode } from "react";
+import { Button, Card, Dropdown, EmptyRow, StatusBadge, Table, Td, Th, cx, type DropdownOption } from "@/components/ui";
 import { date, downloadCsv, inr, n, qty, round2 } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 import type { Purchase, Sale } from "@/lib/types";
@@ -221,6 +221,8 @@ export function PurchaseRegisterReport({ range, rangeBar }: { range: Range; rang
 interface ProductSalesRow {
   productId: string;
   name: string;
+  brand?: string | null;
+  manufacturer?: string | null;
   unit: string;
   quantity: number;
   revenue: number;
@@ -231,9 +233,45 @@ interface ProductSalesRow {
 
 const EMPTY: ProductSalesRow[] = [];
 
+const PRODUCT_FILTERS = [
+  { key: "product", label: "Product", all: "All products", search: "Search products…" },
+  { key: "brand", label: "Brand", all: "All brands", search: "Search brands…" },
+  { key: "manufacturer", label: "Manufacturer", all: "All manufacturers", search: "Search manufacturers…" },
+] as const;
+
+type ProductFilterKey = (typeof PRODUCT_FILTERS)[number]["key"];
+/** The picked option of each filter, label included, so it still reads right in a period where it sold nothing */
+type ProductFilters = Partial<Record<ProductFilterKey, DropdownOption>>;
+
+/** What a row is filtered under; brands and manufacturers typed with different case or spacing count as one */
+function filterOption(r: ProductSalesRow, key: ProductFilterKey): DropdownOption {
+  if (key === "product") return { value: r.productId, label: r.name };
+  const label = r[key]?.trim();
+  return label ? { value: `name:${label.toLowerCase()}`, label } : { value: "none", label: `No ${key}` };
+}
+
+const matchesFilters = (r: ProductSalesRow, filters: ProductFilters, except?: ProductFilterKey) =>
+  PRODUCT_FILTERS.every(({ key }) => key === except || !filters[key] || filterOption(r, key).value === filters[key].value);
+
+/** Choices of one filter: only what the other filters leave, plus the current pick */
+function filterOptions(rows: ProductSalesRow[], filters: ProductFilters, key: ProductFilterKey): DropdownOption[] {
+  const found = new Map<string, DropdownOption>();
+  for (const r of rows) {
+    if (!matchesFilters(r, filters, key)) continue;
+    const o = filterOption(r, key);
+    if (!found.has(o.value)) found.set(o.value, o);
+  }
+  const picked = filters[key];
+  if (picked && !found.has(picked.value)) found.set(picked.value, picked);
+  return [...found.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
 export function ProductSalesReport({ range, rangeBar }: { range: Range; rangeBar: ReactNode }) {
   const { data, error, loading, reload } = useApi<{ rows: ProductSalesRow[] }>("/reports/product-sales", { ...range });
-  const rows = data?.rows ?? EMPTY;
+  const allRows = data?.rows ?? EMPTY;
+  const [filters, setFilters] = useState<ProductFilters>({});
+  const rows = useMemo(() => allRows.filter((r) => matchesFilters(r, filters)), [allRows, filters]);
+  const applied = PRODUCT_FILTERS.filter(({ key }) => filters[key]).map(({ key, label }) => `${label}: ${filters[key]!.label}`);
   const sort = useSort<ProductSalesRow, keyof ProductSalesRow>(rows, "revenue");
   const totals = useMemo(() => {
     const revenue = round2(rows.reduce((s, r) => s + r.revenue, 0));
@@ -246,16 +284,42 @@ export function ProductSalesReport({ range, rangeBar }: { range: Range; rangeBar
   function csv() {
     downloadCsv(
       `product-sales-${range.from}-to-${range.to}.csv`,
-      ["Product", "Unit", "Qty Sold", "Revenue (Incl. GST)", "Cost", "Profit", "Margin %"],
+      ["Product", "Brand", "Manufacturer", "Unit", "Qty Sold", "Revenue (Incl. GST)", "Cost", "Profit", "Margin %"],
       [
-        ...sort.sorted.map((r) => [r.name, r.unit, r.quantity, r.revenue, r.cost, r.profit, r.marginPct]),
-        ["TOTAL", "", "", totals.revenue, totals.cost, totals.profit, totals.marginPct],
+        ...sort.sorted.map((r) => [r.name, r.brand, r.manufacturer, r.unit, r.quantity, r.revenue, r.cost, r.profit, r.marginPct]),
+        ["TOTAL", "", "", "", "", totals.revenue, totals.cost, totals.profit, totals.marginPct],
       ],
     );
   }
 
+  const controls = (
+    <>
+      {rangeBar}
+      {PRODUCT_FILTERS.map(({ key, label, all, search }) => {
+        const options = filterOptions(allRows, filters, key);
+        return (
+          <Dropdown
+            key={key}
+            options={[{ value: "", label: all }, ...options]}
+            value={filters[key]?.value ?? ""}
+            onChange={(v) => setFilters((f) => ({ ...f, [key]: options.find((o) => o.value === v) }))}
+            isSearch
+            searchPlaceholder={search}
+            className={cx("w-full", key === "product" ? "sm:w-64" : "sm:w-48")}
+            aria-label={label}
+          />
+        );
+      })}
+      {applied.length > 0 && (
+        <Button variant="ghost" onClick={() => setFilters({})}>
+          Clear filters
+        </Button>
+      )}
+    </>
+  );
+
   return (
-    <ReportFrame title="Product-Wise Sales" period={periodLabel(range)} controls={rangeBar} onCsv={csv} loading={loading} error={error} onRetry={reload} hasData={!!data}>
+    <ReportFrame title="Product-Wise Sales" period={[periodLabel(range), ...applied].join(" · ")} controls={controls} onCsv={csv} loading={loading} error={error} onRetry={reload} hasData={!!data}>
       {data && (
         <Card bodyClassName="p-0">
           <Table>
@@ -271,7 +335,7 @@ export function ProductSalesReport({ range, rangeBar }: { range: Range; rangeBar
             </thead>
             <tbody>
               {!rows.length ? (
-                <EmptyRow colSpan={6}>No sales in this period</EmptyRow>
+                <EmptyRow colSpan={6}>{applied.length ? "No sales match these filters in this period" : "No sales in this period"}</EmptyRow>
               ) : (
                 sort.sorted.map((r) => (
                   <tr key={`${r.productId}-${r.name}`} className="hover:bg-slate-50">
