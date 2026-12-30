@@ -8,6 +8,7 @@ import { date, inr, n } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 import { printAs } from "@/lib/print";
 import type { StoreSettings } from "@/lib/types";
+import { encodeBarcode } from "@/lib/barcode";
 import { Barcode, barcodeText } from "./Barcode";
 import { PrintPortal } from "./PrintPortal";
 import { Button, Checkbox, Field, Input, Modal, Select, cx, errMsg, useToast } from "./ui";
@@ -30,10 +31,29 @@ type Size = "50x25" | "38x25" | "A4";
 
 // Page margins stay 0 (no browser date / URL header or footer); an A4 sheet's margins are padding on every page instead
 const SIZES: Record<Size, { label: string; w: number; h: number; page: string; cols?: number; pad?: string }> = {
-  "50x25": { label: "Roll · 50 × 25 mm", w: 50, h: 25, page: "size: 50mm 25mm; margin: 0;" },
+  "50x25": { label: "Roll · 50 × 25 mm (Zebra ZD230)", w: 50, h: 25, page: "size: 50mm 25mm; margin: 0;" },
   "38x25": { label: "Roll · 38 × 25 mm", w: 38, h: 25, page: "size: 38mm 25mm; margin: 0;" },
   A4: { label: "A4 sheet · 65 labels (38 × 21 mm)", w: 38.1, h: 21.2, page: "size: A4; margin: 0;", pad: "10.7mm 4.7mm", cols: 5 },
 };
+
+/** Label printers (Zebra ZD230 and the like) print at 203 dpi: 8 dots to the mm */
+const DOTS_PER_MM = 8;
+/** Side padding of a label, mm */
+const PAD_X = 1.5;
+
+/**
+ * Width of the bars on a roll label, in mm: every bar a whole number of printer dots wide (up to 4), so a 203 dpi
+ * printer prints them evenly and the code scans. Stretching the bars to the label width would give 3.6-dot bars
+ * that the printer rounds unevenly. Null on an A4 sheet (laser printers have dots to spare).
+ */
+function barsWidthMm(value: string, labelW: number): number | null {
+  const shape = encodeBarcode(value);
+  if (!shape) return null;
+  const modules = shape.bits.length + 16; // Barcode's quiet zone: 8 modules each side
+  const room = Math.floor((labelW - 2 * PAD_X) * DOTS_PER_MM);
+  const dots = Math.max(1, Math.min(4, Math.floor(room / modules)));
+  return (modules * dots) / DOTS_PER_MM;
+}
 
 /**
  * Prints barcode labels for products or received batches on a label roll or an A4 sticker sheet.
@@ -75,8 +95,10 @@ function Body({ onClose, initial }: { onClose: () => void; initial: LabelItem[] 
     }
   }
 
-  const labelStyle = { width: `${spec.w}mm`, height: `${spec.h}mm` };
+  // A roll label sits a hair short of its page, so rounding never spills it onto a second (blank) label
+  const labelStyle = { width: `${spec.w}mm`, height: `${spec.cols ? spec.h : spec.h - 0.3}mm` };
   const small = spec.h < 25;
+  const roll = !spec.cols;
 
   return (
     <>
@@ -105,6 +127,11 @@ function Body({ onClose, initial }: { onClose: () => void; initial: LabelItem[] 
                 </option>
               ))}
             </Select>
+            {roll && (
+              <p className="mt-1 text-xs text-slate-500">
+                In the print dialog choose the label printer, Margins: None, Scale: Default (100%). The printer driver&apos;s stock must be {spec.w} × {spec.h} mm.
+              </p>
+            )}
           </Field>
           <div className="col-span-2 flex flex-wrap items-end gap-3 pb-1">
             <Checkbox label="Store Name" checked={showStore} onChange={setShowStore} />
@@ -170,7 +197,7 @@ function Body({ onClose, initial }: { onClose: () => void; initial: LabelItem[] 
           <div className="mt-4">
             <p className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">Preview</p>
             <div className="paper inline-block border border-dashed border-slate-300">
-              <Label item={labels[0]} store={showStore ? store?.storeName : undefined} price={showPrice} batch={showBatch} small={small} style={labelStyle} />
+              <Label item={labels[0]} store={showStore ? store?.storeName : undefined} price={showPrice} batch={showBatch} small={small} barsMm={roll ? barsWidthMm(labels[0].barcode!, spec.w) : null} style={labelStyle} />
             </div>
           </div>
         )}
@@ -201,7 +228,9 @@ function Body({ onClose, initial }: { onClose: () => void; initial: LabelItem[] 
               price={showPrice}
               batch={showBatch}
               small={small}
-              style={{ ...labelStyle, ...(spec.cols ? {} : { pageBreakAfter: "always", breakAfter: "page" }) }}
+              barsMm={roll ? barsWidthMm(item.barcode!, spec.w) : null}
+              // One label per page on a roll; none after the last, or the printer feeds a blank label
+              style={{ ...labelStyle, ...(roll && i < labels.length - 1 ? { pageBreakAfter: "always", breakAfter: "page" } : {}) }}
             />
           ))}
         </div>
@@ -216,6 +245,7 @@ function Label({
   price,
   batch,
   small,
+  barsMm,
   style,
 }: {
   item: LabelItem;
@@ -223,12 +253,14 @@ function Label({
   price: boolean;
   batch: boolean;
   small: boolean;
+  /** Bars width on a roll label (whole printer dots per bar); null = fill the label width */
+  barsMm?: number | null;
   style: React.CSSProperties;
 }) {
   const mrp = n(item.mrp) > 0 ? n(item.mrp) : n(item.salePrice);
   const fs = (px: number) => ({ fontSize: `${small ? px - 1 : px}px`, lineHeight: 1.15 });
   return (
-    <div style={{ ...style, boxSizing: "border-box", padding: "0.8mm 1.5mm", overflow: "hidden", background: "#fff", color: "#000" }} className="flex flex-col">
+    <div style={{ ...style, boxSizing: "border-box", padding: `0.8mm ${PAD_X}mm`, overflow: "hidden", background: "#fff", color: "#000" }} className="flex flex-col">
       {store && (
         <p style={fs(6.5)} className="shrink-0 truncate text-center font-semibold uppercase tracking-wide">
           {store}
@@ -239,7 +271,7 @@ function Label({
         {item.packSize ? ` ${item.packSize}` : ""}
       </p>
       {/* Bars take whatever height is left; the number is printed as text so it never distorts */}
-      <div className="min-h-0 flex-1" style={{ marginTop: "0.4mm" }}>
+      <div className="min-h-0 flex-1" style={{ marginTop: "0.4mm", ...(barsMm ? { width: `${barsMm}mm`, alignSelf: "center" } : {}) }}>
         <Barcode value={item.barcode!} moduleWidth={1} stretch />
       </div>
       <p style={{ ...fs(7.5), letterSpacing: "0.08em" }} className="num shrink-0 text-center">

@@ -5,7 +5,7 @@ import type { LetterheadBranch } from "./letterhead";
 export type Dec = string | number;
 export type Role = "ADMIN" | "MANAGER" | "CASHIER" | "ACCOUNTANT";
 export type ProductType = "SEED" | "FERTILIZER" | "PESTICIDE" | "EQUIPMENT" | "OTHER";
-export type PaymentMode = "CASH" | "UPI" | "CARD" | "BANK" | "CHEQUE" | "CREDIT" | "KCC" | "CREDIT_NOTE" | "ADVANCE";
+export type PaymentMode = "CASH" | "UPI" | "CREDIT_CARD" | "DEBIT_CARD" | "CARD" | "BANK" | "CHEQUE" | "CREDIT" | "KCC" | "CREDIT_NOTE" | "ADVANCE";
 export type PaymentStatus = "PAID" | "PARTIAL" | "UNPAID";
 export type DocStatus = "COMPLETED" | "CANCELLED";
 export type PoStatus =
@@ -1648,10 +1648,13 @@ export const REF_TYPE_LABEL: Record<string, string> = {
 };
 
 export const PRODUCT_TYPES: ProductType[] = ["SEED", "FERTILIZER", "PESTICIDE", "EQUIPMENT", "OTHER"];
-export const PAYMENT_MODES: PaymentMode[] = ["CASH", "UPI", "CARD", "KCC", "BANK", "CHEQUE", "CREDIT", "CREDIT_NOTE"];
+export const PAYMENT_MODES: PaymentMode[] = ["CASH", "UPI", "CREDIT_CARD", "DEBIT_CARD", "KCC", "BANK", "CHEQUE", "CREDIT", "CREDIT_NOTE"];
 export const MODE_LABEL: Record<PaymentMode, string> = {
   CASH: "Cash",
   UPI: "UPI",
+  CREDIT_CARD: "Credit Card",
+  DEBIT_CARD: "Debit Card",
+  // Older bills, before credit / debit were split
   CARD: "Card",
   KCC: "KCC",
   BANK: "Bank Transfer",
@@ -1662,7 +1665,7 @@ export const MODE_LABEL: Record<PaymentMode, string> = {
 };
 export const modeLabel = (m: PaymentMode | string) => MODE_LABEL[m as PaymentMode] ?? m;
 /** Modes money actually arrives in (for receipts and vendor payments) */
-export const MONEY_MODES: PaymentMode[] = ["CASH", "UPI", "CARD", "KCC", "BANK", "CHEQUE"];
+export const MONEY_MODES: PaymentMode[] = ["CASH", "UPI", "CREDIT_CARD", "DEBIT_CARD", "KCC", "BANK", "CHEQUE"];
 
 export type SaleChannel = "COUNTER" | "VAN";
 

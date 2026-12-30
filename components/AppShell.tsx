@@ -2,6 +2,7 @@
 
 import {
   BadgeCheck,
+  CreditCard,
   Gift,
   TrendingUp,
   Bell,
@@ -154,6 +155,7 @@ export const NAV: NavGroup[] = [
     items: [
       { href: "/shifts", label: "Shifts & Cash", icon: <Landmark />, perms: ["cash.shifts"] },
       { href: "/payments", label: "Payments", icon: <IndianRupee />, perms: ["payments.view"] },
+      { href: "/payments/terminal", label: "Card / UPI Terminal", icon: <CreditCard />, perms: ["payments.view"] },
       { href: "/expenses", label: "Expenses", icon: <Wallet />, perms: ["expenses.view"] },
       { href: "/petty-cash", label: "Petty Cash", icon: <HandCoins />, perms: ["expenses.view"] },
       { href: "/accounts", label: "Accounts", icon: <BookOpen />, perms: ["accounts.view"] },
@@ -471,9 +473,20 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   // Offline shell for the POS (production builds only; dev chunks change on every edit)
   useEffect(() => {
-    if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator) {
+    if (!("serviceWorker" in navigator)) return;
+    if (process.env.NODE_ENV === "production") {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
+      return;
     }
+    // Dev: remove a worker (and its caches) left behind by a production run on this address
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then(async (regs) => {
+        if (!regs.length) return;
+        await Promise.all(regs.map((r) => r.unregister()));
+        if ("caches" in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+      })
+      .catch(() => {});
   }, []);
 
   // Prevent background scrolling while the drawer is open

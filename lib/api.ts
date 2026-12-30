@@ -260,10 +260,52 @@ async function blob(path: string): Promise<Blob> {
   return res.blob();
 }
 
+/**
+ * Listens to a server-sent event stream (fetch, not EventSource, so the sign-in header goes with it). Calls onEvent
+ * for each event (comment lines — the server's keep-alive — are skipped); resolves when the server ends the stream,
+ * throws ApiError when it is refused and the network error when the connection drops. Stop it with the signal.
+ */
+async function stream(path: string, onEvent: (type: string, data: unknown) => void, signal: AbortSignal): Promise<void> {
+  const res = await fetch(API_URL + path, { headers: { ...authHeaders(), Accept: "text/event-stream" }, signal, cache: "no-store" });
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => null);
+    if (res.status === 401) setToken(null);
+    throw new ApiError(res.status, data?.message || `Live updates refused (${res.status})`, data);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value.replace(/\r\n?/g, "\n");
+    let end: number;
+    while ((end = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, end);
+      buf = buf.slice(end + 2);
+      let type = "message";
+      const lines: string[] = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) type = line.slice(6).trim();
+        else if (line.startsWith("data:")) lines.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (!lines.length) continue;
+      const text = lines.join("\n");
+      let data: unknown = text;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        /* plain text */
+      }
+      onEvent(type, data);
+    }
+  }
+}
+
 export const api = {
   get: <T>(path: string, query?: Query) => request<T>("GET", path + qs(query)),
   upload,
   blob,
+  stream,
   post: <T>(path: string, body?: unknown, opts?: SendOptions) => request<T>("POST", path, body ?? {}, opts),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body ?? {}),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body ?? {}),

@@ -50,6 +50,7 @@ import { useScanner } from "@/lib/scanner";
 import { MONEY_MODES, modeLabel, type AdvanceBooking, type Batch, type Category, type CounterFloat, type Customer, type CustomerType, type HeldBill, type Paged, type PaymentMode, type Product, type Quotation, type RoleLimit, type Sale, type Scheme, type Shift, type StoreSettings, type VanTripDetail } from "@/lib/types";
 import { LazyCameraScanner, LazyCustomerForm } from "@/components/lazy";
 import { CounterCashModal } from "@/components/CounterCash";
+import { TerminalCharge, chargeLocked, isCardMode, isTerminalMode, type CardCharge, type TerminalConfig } from "@/components/pos/TerminalCharge";
 
 /** Product list row with the POS extras from `withExpiry=true` */
 type PosProduct = Product & { sellable?: number; nextExpiry?: string | null };
@@ -75,6 +76,8 @@ interface Part {
   mode: PaymentMode;
   amount: string;
   reference: string;
+  /** Card / UPI charged on the Pine Labs terminal for this line */
+  charge?: CardCharge | null;
 }
 let partSeq = 0;
 
@@ -113,7 +116,8 @@ interface Done {
 const MODES: { mode: PaymentMode; label: string }[] = [
   { mode: "CASH", label: "Cash" },
   { mode: "UPI", label: "UPI" },
-  { mode: "CARD", label: "Card" },
+  { mode: "CREDIT_CARD", label: "Credit Card" },
+  { mode: "DEBIT_CARD", label: "Debit Card" },
   { mode: "KCC", label: "KCC" },
   { mode: "CREDIT", label: "Credit" },
   { mode: "BANK", label: "Bank" },
@@ -205,6 +209,13 @@ export default function PosPage() {
   // Split payment: several modes on one bill (cash + UPI, credit note + cash…)
   const [split, setSplit] = useState(false);
   const [parts, setParts] = useState<Part[]>([]);
+  // Pine Labs terminal: card / UPI pushed from this counter to the terminal (single mode: `charge`; split: each line's own).
+  // The bill's reference is made on its first charge and sent as the sale's offlineId, so the server can match the charges.
+  const terminalQ = useApi<TerminalConfig>(online ? "/pos/card/config" : null);
+  const terminalReady = online && !!terminalQ.data?.ready;
+  const [charge, setCharge] = useState<CardCharge | null>(null);
+  const billRefRef = useRef<string | null>(null);
+  const billRef = () => (billRefRef.current ??= newOfflineId());
   /** Bookings whose advance the cashier chose not to use on this bill */
   const [skipAdvance, setSkipAdvance] = useState<string[]>([]);
   /** Delivered bookings whose leftover advance the cashier chose to use on this bill */
@@ -668,6 +679,12 @@ export default function PosPage() {
   // Credit notes the customer still holds (from the customer detail; applied as a payment mode)
   const availableCredit = round2(n(credit?.creditNoteBalance));
   const creditNoteUsed = round2(parts.filter((p) => p.mode === "CREDIT_NOTE").reduce((s, p) => s + n(p.amount), 0));
+  // Terminal charges on this bill (a charge on a hidden mode never survives: modes can't change while one is live)
+  const charges = (split ? parts.map((p) => p.charge) : [charge]).filter((c): c is CardCharge => !!c);
+  const chargePending = charges.some((c) => c.status === "PENDING");
+  const chargedTotal = round2(charges.filter((c) => c.status === "APPROVED").reduce((s, c) => s + c.amount, 0));
+  /** Why the payment can't change now (a charge is waiting on, or was paid on, the terminal), else null */
+  const chargeHold = chargePending ? "A payment is waiting on the terminal — wait for it or cancel it first" : chargedTotal > 0 ? `${inr(chargedTotal)} was already paid on the terminal — the payment can't be changed now` : null;
   const projectedBalance = customer ? round2(n(customer.balance) + due) : 0;
   const overCredit = !!customer && n(customer.creditLimit) > 0 && due > 0 && projectedBalance > n(customer.creditLimit);
   const creditHold = (credit ?? customer)?.creditHold ?? false;
@@ -712,23 +729,30 @@ export default function PosPage() {
   }
 
   const paymentOptions: DropdownOption[] = [
-    ...MODES.filter((m) => m.mode !== "CREDIT" || (customer && !creditHold)).map((m) => ({
-      value: m.mode,
-      label: m.label,
-      hint: m.mode === "KCC" ? "Kisan Credit Card" : m.mode === "CREDIT" ? "added to dues" : undefined,
-    })),
+    // The older plain "Card" only shows when this bill already has it (a recalled bill, or a card the terminal couldn't name)
+    ...[...MODES, ...(mode === "CARD" ? [{ mode: "CARD" as PaymentMode, label: "Card" }] : [])]
+      .filter((m) => m.mode !== "CREDIT" || (customer && !creditHold))
+      .map((m) => ({
+        value: m.mode,
+        label: m.label,
+        hint: m.mode === "KCC" ? "Kisan Credit Card" : m.mode === "CREDIT" ? "added to dues" : m.mode === "CARD" ? "credit / debit not known" : undefined,
+      })),
     { value: "SPLIT", label: "Split Payment", hint: "more than one mode / credit note" },
   ];
 
   function chooseMode(m: PaymentMode) {
+    if (chargeHold) return toast.error(chargeHold);
     setMode(m);
     setSplit(false);
     setReceived(null);
+    setCharge(null);
     if (m === "CASH" || m === "CREDIT") setReference("");
   }
 
   /** Switch to a split payment; with a credit note first when the customer has one */
   function startSplit(withCreditNote = false) {
+    if (chargeHold) return toast.error(chargeHold);
+    setCharge(null);
     const note = withCreditNote ? round2(Math.min(availableCredit, payable)) : 0;
     const rows: Part[] = [];
     if (note > 0) rows.push({ key: ++partSeq, mode: "CREDIT_NOTE", amount: String(note), reference: "" });
@@ -744,7 +768,8 @@ export default function PosPage() {
     setParts((ps) => [...ps, { key: ++partSeq, mode: ps.some((p) => p.mode === "CASH") ? "UPI" : "CASH", amount: rest ? String(rest) : "", reference: "" }]);
   }
 
-  function validate(): string | null {
+  /** Anything stopping the sale; `forCharge`: checked before a terminal charge, when the terminal is yet to give the reference */
+  function validate(forCharge = false): string | null {
     if (needBranch.blocked) return "Pick a branch in the top bar to bill from";
     if (quoteLocked && !online) return "Billing a quotation needs internet";
     if (quoteLocked && !quote) return "The quotation is still loading";
@@ -774,6 +799,31 @@ export default function PosPage() {
       if (creditNoteUsed > 0 && !customer) return "A credit note needs a registered customer";
       if (creditNoteUsed > availableCredit + 0.004) return `Only ${inr(availableCredit)} of credit note is available for ${customer?.name}`;
     }
+    if (chargePending) return "Wait for the customer to finish paying on the terminal, or cancel it";
+    // Card / UPI / cheque money needs proof: paid on the terminal, or the slip's approval code / the UTR / the cheque no.
+    if (!forCharge) {
+      const proof = (m: PaymentMode, ref: string, c: CardCharge | null | undefined) => {
+        if (c?.status === "APPROVED" && c.mode === m) return null;
+        if (ref.trim()) return null;
+        if (m === "CREDIT_CARD" || m === "DEBIT_CARD" || m === "CARD") return terminalReady ? "Charge the card on the terminal, or type the approval code from the card slip" : "Type the approval code from the card slip";
+        if (m === "UPI") return terminalReady ? "Charge UPI on the terminal, or check the money arrived and type its UPI reference (UTR)" : "Check the UPI money arrived and type its UPI reference (UTR)";
+        if (m === "CHEQUE") return "Enter the cheque number";
+        return null;
+      };
+      if (split) {
+        for (const p of parts) {
+          const why = n(p.amount) > 0 ? proof(p.mode, p.reference, p.charge) : null;
+          if (why) return why;
+        }
+      } else if (mode && mode !== "CREDIT" && round2(Math.min(receivedAmt, payable)) > 0) {
+        const why = proof(mode, reference, charge);
+        if (why) return why;
+      }
+    }
+    // Sec 269ST: cash on one bill stays under ₹2,00,000 (the server checks it too)
+    const cashTaken = split ? parts.filter((p) => p.mode === "CASH").reduce((s, p) => s + n(p.amount), 0) : mode === "CASH" ? Math.min(receivedAmt, payable) : 0;
+    if (cashTaken >= 200_000 - 0.004) return `Cash of ${inr(cashTaken)} on one bill is not allowed (₹2,00,000 or more in cash is barred under Sec 269ST) — take the rest by card, UPI or bank`;
+    if (chargedTotal > payable + 0.004) return `${inr(chargedTotal)} was paid on the terminal but only ${inr(payable)} is due — put the items back, or void the payment on the terminal`;
     if (govtMissing) return "Sell the subsidised fertiliser on the govt POS device first, then enter its receipt no.";
     if (shiftMissing) return canShift ? "Open your shift (enter the opening cash) before billing" : "Billing needs an open shift, and your role can't open one — ask an administrator";
     return null;
@@ -815,7 +865,8 @@ export default function PosPage() {
   function queueSale(body: Record<string, unknown>) {
     if (!current) return toast.error("Pick a branch in the top bar to bill from");
     if (overCredit) return toast.error("Over the credit limit — a manager can override this only when online");
-    const id = newOfflineId();
+    // A bill already paid on the terminal keeps its reference, so the server still matches the charge when it syncs
+    const id = typeof body.offlineId === "string" ? body.offlineId : newOfflineId();
     const receipt = buildReceipt(`OFFLINE-${id.slice(-6).toUpperCase()}`);
     queueAdd({
       id,
@@ -848,7 +899,18 @@ export default function PosPage() {
   /** Split lines, plus each advance used; with an advance the single mode becomes one line for what is left */
   function payLines() {
     const adv = usedAdvances.map((a) => ({ mode: "ADVANCE" as PaymentMode, amount: a.amount, bookingId: a.booking.id }));
-    if (split) return [...adv, ...parts.map((p) => ({ mode: p.mode, amount: n(p.amount), reference: p.reference.trim() || undefined }))];
+    const paidOn = (c: CardCharge | null | undefined, m: PaymentMode) => (c?.status === "APPROVED" && c.mode === m ? c : null);
+    if (split)
+      return [
+        ...adv,
+        ...parts.map((p) => {
+          const c = paidOn(p.charge, p.mode);
+          return { mode: p.mode, amount: c ? c.amount : n(p.amount), reference: p.reference.trim() || undefined, cardPaymentId: c?.id };
+        }),
+      ];
+    // Paid on the terminal: sent as a payment line so the server checks it against the terminal's record
+    const single = mode ? paidOn(charge, mode) : null;
+    if (single) return [...adv, { mode: single.mode as PaymentMode, amount: single.amount, cardPaymentId: single.id }];
     if (!adv.length) return undefined;
     const rest = round2(Math.min(receivedAmt, payable));
     return mode && mode !== "CREDIT" && rest > 0 ? [...adv, { mode, amount: rest, reference: reference.trim() || undefined }] : adv;
@@ -894,6 +956,7 @@ export default function PosPage() {
       vanTripId: vanTripId ?? undefined,
       agentId: agentId || undefined,
       quotationId: quote?.id,
+      offlineId: chargedTotal > 0 ? (billRefRef.current ?? undefined) : undefined,
     };
     if (!online) {
       if (aboveLimit && !approvalId) return toast.error(`A discount above ${n(limits?.maxDiscountPct)}% needs a manager's approval, which needs internet`);
@@ -950,6 +1013,8 @@ export default function PosPage() {
     setMode("");
     setSplit(false);
     setParts([]);
+    setCharge(null);
+    billRefRef.current = null;
     setSkipAdvance([]);
     setUseLeftover([]);
     setInterState(false);
@@ -957,9 +1022,29 @@ export default function PosPage() {
     setAadhaar(false);
   }
 
+  /** Before the cart is thrown away: never while the terminal waits, and only knowingly once it was paid there */
+  async function chargesAllowClear() {
+    if (done) return true;
+    if (chargePending) {
+      toast.error("A payment is waiting on the terminal — cancel it first");
+      return false;
+    }
+    const held = charges.filter((c) => c.status === "REVIEW");
+    if (chargedTotal > 0 || held.length)
+      return confirm(`${inr(round2(chargedTotal + held.reduce((s, c) => s + c.amount, 0)))} was already paid on the Pine Labs terminal for this bill${held.length ? " (part of it is waiting for a manager check)" : ""}. Clearing the cart won't refund it — void it on the terminal. Clear anyway?`, {
+        danger: true,
+        confirmLabel: "Clear Anyway",
+      });
+    return true;
+  }
+
   // Kept current after each render, so the top bar always starts a new sale against the latest cart
   useEffect(() => {
     startRef.current = async () => {
+      if (!done && (chargePending || chargedTotal > 0)) {
+        if (await chargesAllowClear()) newSale();
+        return;
+      }
       if (lines.length && !done && !(await confirm(`Start a new sale? The ${lines.length} item${lines.length === 1 ? "" : "s"} in the cart will be cleared — hold the bill first to keep it.`, { danger: true, confirmLabel: "Clear & Start New" }))) return;
       newSale();
     };
@@ -967,6 +1052,11 @@ export default function PosPage() {
 
   // ── Hold / recall: park the cart on the server so any counter of the branch can pick it up ──
   async function holdBill() {
+    if (chargeHold) {
+      toast.error(`${chargeHold} — complete this bill instead of holding it`);
+      setHoldLabel(null);
+      return;
+    }
     if (quoteLocked) {
       toast.error("A quotation bill can't be held — bill it now, or open the quotation again later");
       setHoldLabel(null);
@@ -1008,6 +1098,7 @@ export default function PosPage() {
   }
 
   async function recall(h: HeldBill) {
+    if (chargeHold) return toast.error(`${chargeHold} — complete this bill before recalling another`);
     const p = h.payload as unknown as HoldPayload;
     const rebuilt: Line[] = [];
     let missing = 0;
@@ -1690,9 +1781,14 @@ export default function PosPage() {
                             step="0.01"
                             min="0"
                             value={l.rate}
-                            onChange={(e) => update(l.key, { rate: e.target.value })}
+                            // Editable at the counter; a quotation's rate stays as quoted
+                            readOnly={quoteLocked}
+                            disabled={quoteLocked}
+                            onChange={(e) => update(l.key, { rate: e.target.value.replace(/[^\d.]/g, "") })}
                             onFocus={(e) => e.target.select()}
-                            className="num h-8 text-right"
+                            inputMode="decimal"
+                            className={cx("num h-8 text-right", quoteLocked && "cursor-not-allowed bg-slate-50 text-slate-700")}
+                            title={n(l.rate) !== n(l.product.salePrice) ? `List price ${inr(l.product.salePrice)}` : undefined}
                             aria-label={`Rate of ${l.product.name}`}
                           />
                           {(() => {
@@ -1707,6 +1803,11 @@ export default function PosPage() {
                               </p>
                             );
                           })()}
+                          {!quoteLocked && l.rate !== "" && n(l.rate) !== n(l.product.salePrice) && (
+                            <button type="button" onClick={() => update(l.key, { rate: String(n(l.product.salePrice)) })} className="mt-0.5 block w-full text-right text-[11px] text-muted hover:text-brand-700 hover:underline" title="Back to the list price">
+                              List {inr(l.product.salePrice)}
+                            </button>
+                          )}
                           {n(l.product.mrp) > 0 && n(l.rate) > n(l.product.mrp) && (
                             <p className="mt-0.5 text-[11px] font-medium text-amber-700">Above MRP {inr(l.product.mrp)}</p>
                           )}
@@ -1846,14 +1947,19 @@ export default function PosPage() {
 
               {lines.length > 0 && split && (
                 <div className="space-y-2 rounded-lg bg-paper-2 p-2">
-                  {parts.map((p) => (
-                    <div key={p.key} className="flex items-center gap-1.5">
-                      <Select value={p.mode} onChange={(e) => updatePart(p.key, { mode: e.target.value as PaymentMode, reference: "" })} className="h-8 w-28 shrink-0 text-xs sm:w-32" aria-label="Payment mode">
+                  {parts.map((p) => {
+                    const locked = chargeLocked(p.charge);
+                    const paid = p.charge?.status === "APPROVED";
+                    return (
+                    <div key={p.key} className="space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <Select value={p.mode} disabled={locked} onChange={(e) => updatePart(p.key, { mode: e.target.value as PaymentMode, reference: "", charge: null })} className="h-8 w-28 shrink-0 text-xs sm:w-32" aria-label="Payment mode">
                         {MONEY_MODES.map((m) => (
                           <option key={m} value={m}>
                             {modeLabel(m)}
                           </option>
                         ))}
+                        {p.mode === "CARD" && <option value="CARD">Card</option>}
                         {customer && availableCredit > 0 && <option value="CREDIT_NOTE">Credit Note</option>}
                       </Select>
                       <Input
@@ -1861,21 +1967,39 @@ export default function PosPage() {
                         step="0.01"
                         min="0"
                         value={p.amount}
+                        disabled={locked}
                         onChange={(e) => updatePart(p.key, { amount: e.target.value })}
                         onFocus={(e) => e.target.select()}
                         className="num h-8 w-20 shrink-0 text-right sm:w-24"
                         aria-label="Amount"
                       />
-                      {p.mode !== "CASH" && p.mode !== "CREDIT_NOTE" ? (
-                        <Input value={p.reference} onChange={(e) => updatePart(p.key, { reference: e.target.value })} placeholder={p.mode === "CHEQUE" ? "Cheque no." : p.mode === "UPI" ? "UTR" : "Ref"} className="h-8 min-w-0 flex-1 text-xs" />
+                      {paid ? (
+                        <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-brand-700">Paid on terminal</span>
+                      ) : p.mode !== "CASH" && p.mode !== "CREDIT_NOTE" ? (
+                        <Input value={p.reference} disabled={locked} onChange={(e) => updatePart(p.key, { reference: e.target.value })} placeholder={p.mode === "CHEQUE" ? "Cheque no." : p.mode === "UPI" ? "UTR" : isCardMode(p.mode) && p.mode !== "KCC" ? "Approval code" : "Ref"} className="h-8 min-w-0 flex-1 text-xs" />
                       ) : (
                         <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{p.mode === "CREDIT_NOTE" ? `of ${inr(availableCredit)} available` : ""}</span>
                       )}
-                      <button type="button" onClick={() => removePart(p.key)} className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label="Remove payment line">
+                      <button type="button" disabled={locked} onClick={() => removePart(p.key)} className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40 disabled:hover:bg-transparent" aria-label="Remove payment line">
                         <X className="size-4" />
                       </button>
                     </div>
-                  ))}
+                    {isTerminalMode(p.mode) && (terminalReady || locked) && (
+                      <TerminalCharge
+                        compact
+                        mode={p.mode}
+                        amount={n(p.amount)}
+                        billRef={billRef}
+                        charge={p.charge?.mode === p.mode ? p.charge : null}
+                        // Paid with another method on the terminal's menu (UPI for a card line…): the line follows the terminal
+                        onCharge={(c) => updatePart(p.key, c?.status === "APPROVED" ? { charge: c, amount: String(c.amount), mode: c.mode } : { charge: c })}
+                        check={() => validate(true)}
+                        billTotal={payable}
+                      />
+                    )}
+                    </div>
+                    );
+                  })}
                   <div className="flex items-center justify-between text-xs">
                     <button type="button" onClick={addPart} className="font-semibold text-brand-700 hover:underline">
                       + Add payment line
@@ -1896,6 +2020,7 @@ export default function PosPage() {
                       step="0.01"
                       min="0"
                       value={received ?? String(defaultReceived)}
+                      disabled={chargeLocked(charge)}
                       onChange={(e) => setReceived(e.target.value)}
                       onFocus={(e) => e.target.select()}
                       className="num mt-0.5 h-9 text-right"
@@ -1903,8 +2028,14 @@ export default function PosPage() {
                   </label>
                   {mode !== "CASH" && mode !== "CREDIT" ? (
                     <label className="text-xs text-muted">
-                      {mode === "CHEQUE" ? "Cheque No." : mode === "UPI" ? "UPI Ref / UTR" : mode === "KCC" ? "KCC Card / Txn No." : "Reference"}
-                      <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Optional" className="mt-0.5 h-9" />
+                      {mode === "CHEQUE" ? "Cheque No." : mode === "UPI" ? "UPI Ref / UTR" : mode === "KCC" ? "KCC Card / Txn No." : isCardMode(mode) ? "Approval Code" : "Reference"}
+                      <Input
+                        value={charge?.status === "APPROVED" ? "Paid on terminal" : reference}
+                        disabled={chargeLocked(charge)}
+                        onChange={(e) => setReference(e.target.value)}
+                        placeholder={isTerminalMode(mode) && terminalReady ? "Only if paid on another machine" : "Optional"}
+                        className="mt-0.5 h-9"
+                      />
                     </label>
                   ) : (
                     <div className="flex flex-col justify-end text-right">
@@ -1923,6 +2054,27 @@ export default function PosPage() {
                     </div>
                   )}
                 </div>
+              )}
+              {lines.length > 0 && !split && isTerminalMode(mode) && (terminalReady || chargeLocked(charge)) && (
+                <TerminalCharge
+                  mode={mode}
+                  amount={round2(Math.min(receivedAmt, payable))}
+                  billRef={billRef}
+                  charge={charge?.mode === mode ? charge : null}
+                  onCharge={(c) => {
+                    setCharge(c);
+                    if (c?.status === "APPROVED") {
+                      setReceived(String(c.amount));
+                      // Paid with another method on the terminal's menu: the bill follows the terminal
+                      if (c.mode !== mode) setMode(c.mode);
+                    }
+                  }}
+                  check={() => validate(true)}
+                  billTotal={payable}
+                />
+              )}
+              {lines.length > 0 && (isTerminalMode(mode) || split) && online && terminalQ.data?.enabled && !terminalQ.data.ready && (
+                <p className="text-[11px] text-ochre-600">Pine Labs terminal isn&apos;t set up ({terminalQ.data.missing.join(", ")}) — enter the reference by hand.</p>
               )}
 
               <button type="button" onClick={() => setMoreOpen((o) => !o)} className="flex items-center gap-1 text-xs font-medium text-muted hover:text-ink">
@@ -1955,7 +2107,7 @@ export default function PosPage() {
           </div>
           <div className="flex items-center justify-end gap-2 border-t border-line px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 lg:col-start-2 lg:row-start-3">
             {lines.length > 0 && (
-              <Button variant="danger" className="h-11" icon={<Trash2 className="size-4" />} onClick={newSale}>
+              <Button variant="danger" className="h-11" icon={<Trash2 className="size-4" />} onClick={async () => (await chargesAllowClear()) && newSale()}>
                 Clear Cart
               </Button>
             )}
